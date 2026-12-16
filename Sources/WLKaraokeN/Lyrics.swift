@@ -236,27 +236,55 @@ final class AutoTranscript {
   }
 
   /// ตัดส่วนที่เขียนไปแล้วออกจากการฟังครั้งนี้
+  /// ค้นหาเฉพาะต้นของการฟังครั้งนี้ (ใกล้เวลาของตัวสุดท้ายที่เขียนแล้ว) กันไปจับท่อนที่ร้องคล้ายกันในภายหลัง
   private func afterCommitted(_ text: [TChar]) -> [TChar] {
     guard let lastT = committed.last?.t else { return text }
     let SR = Double(DSP.SR)
-    let h = text.filter { $0.t > lastT - Int(0.8 * SR) }
+    let h = text.filter { $0.t > lastT - Int(1.0 * SR) }
     let hk = h.indices.filter { LyricKey.key(h[$0].s) != nil }
-    let tail = Array(committed.indices.filter { LyricKey.key(committed[$0].s) != nil }.suffix(30))
-    // 1) เทียบแบบยอมให้ต่างกันบ้าง
-    if tail.count >= 6 && hk.count >= 6 {
-      let pairs = LyricAligner.localAlign(hk.map { LyricKey.key(h[$0].s)! }, tail.map { LyricKey.key(committed[$0].s)! })
-      if pairs.count >= 5, let lp = pairs.last, lp.1 >= tail.count - 3 { return Array(h[AutoTranscript.after(h, hk[lp.0])...]) }
-    }
-    // 2) ต้นของครั้งนี้ซ้ำกับท้ายของที่เขียนไปแล้ว
-    let ck = tail.map { LyricKey.key(committed[$0].s)! }
     let hkeys = hk.map { LyricKey.key(h[$0].s)! }
-    var k = min(20, ck.count, hkeys.count)
-    while k >= 2 {
-      if Array(ck.suffix(k)) == Array(hkeys.prefix(k)) { return Array(h[AutoTranscript.after(h, hk[k - 1])...]) }
+    let near = hk.firstIndex { h[$0].t > lastT + Int(0.6 * SR) } ?? hk.count    // จำนวนตัวต้น ๆ ที่ค้นได้
+    let tail = Array(committed.indices.filter { LyricKey.key(committed[$0].s) != nil }.suffix(30))
+    let ck = tail.map { LyricKey.key(committed[$0].s)! }
+    // 1) ท้ายที่เขียนแล้ว (ตรงกันทุกตัว) อยู่ในต้นของครั้งนี้
+    var k = min(20, ck.count, near)
+    while k >= 3 {
+      let want = Array(ck.suffix(k))
+      var j = near - k
+      while j >= 0 { if Array(hkeys[j..<(j + k)]) == want { return Array(h[AutoTranscript.after(h, hk[j + k - 1])...]) }; j -= 1 }
       k -= 1
     }
-    // 3) ใช้เวลา
+    // 2) ต้นของสิ่งที่ได้ยินครั้งก่อน (ต่อจากส่วนที่เขียนแล้ว) อยู่ในครั้งนี้
+    let pk = prev.compactMap { LyricKey.key($0.s) }
+    let far = hk.firstIndex { h[$0].t > lastT + Int(1.5 * SR) } ?? hk.count
+    k = min(8, pk.count)
+    while k >= 3 {
+      let want = Array(pk.prefix(k))
+      var j = 0
+      while j + k <= far { if Array(hkeys[j..<(j + k)]) == want { return Array(h[hk[j]...]) }; j += 1 }
+      k -= 1
+    }
+    // 3) เทียบแบบยอมให้ต่างกันบ้าง (เฉพาะต้นของครั้งนี้)
+    if ck.count >= 6 && near >= 6 {
+      let pairs = LyricAligner.localAlign(Array(hkeys[0..<near]), ck)
+      if pairs.count >= 5, let lp = pairs.last, lp.1 >= ck.count - 3 { return Array(h[AutoTranscript.after(h, hk[lp.0])...]) }
+    }
+    // 4) ใช้เวลา
     return h.filter { $0.t > lastT + Int(0.05 * SR) }
+  }
+
+  /// ตัดส่วนที่ AI พูดซ้ำวน (เช่น หาหาหาหา…) เก็บไว้แค่ครั้งแรก
+  static func dropLoops(_ x: [TChar]) -> [TChar] {
+    var i = 0
+    while i < x.count {
+      for p in 1...6 where i + p * 6 <= x.count {
+        var reps = 1
+        while i + (reps + 1) * p <= x.count && (0..<p).allSatisfy({ x[i + reps * p + $0].s == x[i + $0].s }) { reps += 1 }
+        if reps >= 6 { return Array(x[..<(i + p)]) }
+      }
+      i += 1
+    }
+    return x
   }
 
   /// ส่วนต้นที่การฟังสองครั้งติดกันได้ยินตรงกัน (นับเป็นจำนวนตัวของ b)
@@ -274,7 +302,7 @@ final class AutoTranscript {
   /// text = สิ่งที่ได้ยินในช่วงเสียงที่จบที่ end (กรองช่วงไม่มีเสียงร้องออกแล้ว)
   /// เขียนลงแน่นอนเมื่อฟังสองครั้งติดกันได้ยินตรงกัน หรือเมื่อเสียงช่วงนั้นจะหลุดจากช่วงที่ AI ฟัง
   func feed(_ text: [TChar], end: Int) {
-    let h = afterCommitted(text)
+    let h = afterCommitted(AutoTranscript.dropLoops(text))
     let n = AutoTranscript.agree(prev, h)
     var add = Array(h[..<n])
     var rest = Array(h[n...])
@@ -284,6 +312,11 @@ final class AutoTranscript {
       add += rest[..<cut]; rest = Array(rest[cut...])
     }
     while committed.isEmpty, let f = add.first, LyricKey.key(f.s) == nil { add.removeFirst() }
+    // คำภาษาอังกฤษที่ต่อกันจากการฟังคนละครั้ง: เว้นวรรคให้
+    if let l = committed.last, let f = add.first, l.s.isASCII, f.s.isASCII,
+       l.s.properties.isAlphabetic, f.s.properties.isAlphabetic, f.t - l.t > Int(0.25 * Double(DSP.SR)) {
+      add.insert(TChar(s: " ", t: f.t, p: f.p), at: 0)
+    }
     committed.append(contentsOf: add)
     tentative = rest
     prev = rest
@@ -299,12 +332,15 @@ final class AutoTranscript {
     var cur: [TChar] = []
     var keys = 0
     var lastKeyT = Int.min / 2
+    var sentenceEnd = false
     let SR = Double(DSP.SR)
     for c in all {
       let isKey = LyricKey.key(c.s) != nil
+      if ".?!".unicodeScalars.contains(c.s) { sentenceEnd = true }
       if isKey {
         let gap = Double(c.t - lastKeyT) / SR
-        let brk = keys > 0 && (gap > 0.8 || (keys >= 28 && gap > 0.3) || (keys >= 44 && gap > 0.15) || keys >= 60)
+        let brk = keys > 0 && (gap > 0.6 || (sentenceEnd && gap > 0.2) || (keys >= 28 && gap > 0.3) || (keys >= 44 && gap > 0.15) || keys >= 60)
+        sentenceEnd = false
         if brk { groups.append(cur); cur = []; keys = 0 }
         keys += 1; lastKeyT = c.t
       } else if keys >= 44 && c.s == " " {
