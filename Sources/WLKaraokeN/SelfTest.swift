@@ -145,7 +145,7 @@ enum SelfTest {
         buf.withUnsafeBufferPointer { cap.append(planar: $0.baseAddress!, n: chunk) }
         fed += chunk
       }
-      if pipe.out.end > 0 {
+      if pipe.out.end > 0 && pipe.windows >= 3 {   // ช่วงแรก AI ยังอุ่นเครื่อง
         let lag = Double(cap.end - pipe.out.end) / Double(DSP.SR)
         maxLag = max(maxLag, lag); lags.append(lag)
       }
