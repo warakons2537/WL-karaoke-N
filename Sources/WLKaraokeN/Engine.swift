@@ -68,7 +68,8 @@ final class Engine: ObservableObject {
     guide = UserDefaults.standard.integer(forKey: "guide")
     refreshApps()
     prepareAI()
-    if FileManager.default.fileExists(atPath: whisperPath.path) { loadWhisper() }
+    // AI ฟังเนื้อร้อง: ถ้ายังไม่มีไฟล์ ให้โหลดเองตั้งแต่เปิดแอป (ครั้งเดียว) เนื้อร้องจะขึ้นได้โดยไม่ต้องกดอะไร
+    if FileManager.default.fileExists(atPath: whisperPath.path) { loadWhisper() } else { downloadWhisper() }
     timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30, repeats: true) { [weak self] _ in
       MainActor.assumeIsolated { self?.tick() }
     }

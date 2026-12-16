@@ -107,6 +107,8 @@ struct ContentView: View {
       }
     }
     .padding(18)
+    // กดเริ่มแล้วเปิดหน้าต่างเนื้อเพลงให้เอง (ไม่ต้องกดเพิ่ม)
+    .onChange(of: e.running) { _, on in if on && e.lyricsMode != .off { openWindow(id: "lyrics") } }
   }
 
   @ViewBuilder private var whisperRow: some View {
