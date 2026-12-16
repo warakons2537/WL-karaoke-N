@@ -31,6 +31,9 @@ final class LivePipeline {
   var allowTTA = true
 
   private var pass: Double = 0, rest: Double = 0   // เวลา 1 รอบของ AI และงานอื่นต่อช่วง (วินาที, เฉลี่ย)
+  private var recent: [Double] = []                // เวลาต่อรอบของ AI ล่าสุด (ไว้กันกรณีเครื่องช้าลงชั่วคราว)
+  var usingTwoPass: Bool { tta && allowTTA && !dropped }
+  private var dropped = false                      // ลดเหลือ 1 รอบแล้ว: ไม่กลับเป็น 2 รอบระหว่างเพลง (กันเสียงสะดุดตอนสลับ)
   private var tail: [Float] = []                   // ส่วนท้ายที่ยังไม่เก็บ (L,R,voc ยาว X ต่อช่อง)
   private var tailStart = -1
 
@@ -42,7 +45,7 @@ final class LivePipeline {
   func start() {
     lock.lock(); defer { lock.unlock() }
     if running { return }
-    running = true; finishedFlag = false
+    running = true; finishedFlag = false; dropped = false; recent = []
     windows = 0; tailStart = -1; lastError = nil
     let th = Thread { [weak self] in self?.loop() }
     th.qualityOfService = .userInteractive
@@ -76,7 +79,7 @@ final class LivePipeline {
       var voc: [Float], acc: [Float]
       var rms: Float = 0
       var i = SEG - Int(3.0 * Double(DSP.SR)); while i < SEG { rms += mix[i] * mix[i] + mix[SEG + i] * mix[SEG + i]; i += 8 }
-      let useTTA = tta && allowTTA
+      let useTTA = tta && allowTTA && !dropped
       if rms < 1e-7 {
         // เงียบ: ไม่ต้องให้ AI ทำงาน
         voc = [Float](repeating: 0, count: 2 * SEG); acc = mix
@@ -88,6 +91,7 @@ final class LivePipeline {
           let p = r.passTime, rs = max(0, total - p * (useTTA ? 2 : 1))
           pass = pass == 0 ? p : pass * 0.7 + p * 0.3
           rest = rest == 0 ? rs : rest * 0.7 + rs * 0.3
+          if windows >= 1 { recent.append(p); if recent.count > 12 { recent.removeFirst() } }  // รอบแรกยังอุ่นเครื่อง
           adapt()
         } catch {
           lastError = "\(error)"
@@ -104,16 +108,20 @@ final class LivePipeline {
 
   /// เลือกจำนวนรอบและระยะเลื่อนจากความเร็วจริงของเครื่อง
   private func adapt() {
-    let c2 = 2 * pass + rest, c1 = pass + rest
+    // ใช้เวลาที่ช้าที่สุดในช่วงหลัง (ไม่ใช่ค่าเฉลี่ย) เพื่อให้มีเผื่อตอนเครื่องทำงานอื่นอยู่ด้วย เช่น AI ฟังเนื้อร้อง
+    let worst = max(pass, recent.max() ?? pass)
+    let c2 = 2 * worst + rest, c1 = worst + rest
     func plan(_ c: Double) -> (h: Double, lag: Double) {
       let h = min(LivePipeline.HMAX, max(1.0, c * 1.35))
-      return (h, Double(LivePipeline.M + LivePipeline.X) / Double(DSP.SR) + h + c + 0.4)
+      let margin = max(0.6, 0.35 * c)
+      return (h, Double(LivePipeline.M + LivePipeline.X) / Double(DSP.SR) + h + c + margin)
     }
     let p2 = plan(c2), p1 = plan(c1)
-    if tta, p2.lag > LivePipeline.MAX_LAG + 0.3 { tta = false }
-    else if !tta, p2.lag < LivePipeline.MAX_LAG - 0.3 { tta = true }
-    let p = (tta && allowTTA) ? p2 : p1
-    hopSec = p.h; costSec = (tta && allowTTA) ? c2 : c1; targetLag = p.lag
+    if tta, p2.lag > LivePipeline.MAX_LAG + 0.3 { tta = false; dropped = true }
+    let use2 = tta && allowTTA && !dropped
+    let p = use2 ? p2 : p1
+    hopSec = p.h; costSec = use2 ? c2 : c1
+    targetLag = p.lag
   }
 
   private func commit(E: Int, acc: [Float], voc: [Float]) {

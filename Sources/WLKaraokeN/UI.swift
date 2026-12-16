@@ -53,6 +53,13 @@ struct ContentView: View {
         Toggle("AI 2 รอบ", isOn: $e.allow2Pass)
         Toggle("ตัดเข้ม", isOn: $e.strong)
       }
+      HStack(spacing: 10) {
+        Text("เสียงนักร้องนำทาง (%)")
+        Picker("", selection: $e.guide) {
+          Text("0").tag(0); Text("25").tag(25); Text("50").tag(50); Text("100").tag(100)
+        }
+        .pickerStyle(.segmented).labelsHidden().frame(width: 240)
+      }
 
       Divider()
 

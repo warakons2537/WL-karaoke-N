@@ -19,6 +19,7 @@ final class Engine: ObservableObject {
   @Published var key = 0 { didSet { player?.setKey(key) } }
   @Published var allow2Pass = true { didSet { pipeline?.allowTTA = allow2Pass } }
   @Published var strong = true { didSet { pipeline?.clean = strong } }
+  @Published var guide = 0 { didSet { player?.setGuide(guide); UserDefaults.standard.set(guide, forKey: "guide") } }   // เสียงนักร้องนำทาง %
   // เนื้อเพลง
   @Published var lyricsText = "" { didSet { lyricsChanged() } }
   @Published private(set) var line1: LineView?
@@ -48,6 +49,7 @@ final class Engine: ObservableObject {
 
   init() {
     lyricsText = UserDefaults.standard.string(forKey: "lyrics") ?? ""
+    guide = UserDefaults.standard.integer(forKey: "guide")
     refreshApps()
     prepareAI()
     if FileManager.default.fileExists(atPath: whisperPath.path) { loadWhisper() }
@@ -109,13 +111,13 @@ final class Engine: ObservableObject {
     let app = selectedApp
     let old = pipeline
     let capture = self.capture, tap = self.tap
-    let allow = allow2Pass, strong = self.strong, key = self.key
+    let allow = allow2Pass, strong = self.strong, key = self.key, guide = self.guide
     ctl.async { [weak self] in
       old?.stopAndWait()
       let pipe = LivePipeline(capture: capture, separator: sep)
-      let out = AudioOut(capture: capture, out: pipe.out)
+      let out = AudioOut(capture: capture, out: pipe.out, vocal: pipe.vocal)
       pipe.allowTTA = allow; pipe.clean = strong
-      out.setKey(key)
+      out.setKey(key); out.setGuide(guide)
       capture.reset(to: 0)
       var err: String?
       do {
@@ -202,7 +204,7 @@ final class Engine: ObservableObject {
     if out.playIndex < 0 {
       s = capture.end == 0 ? "รอเสียงเข้ามา… (เปิดเพลงได้เลย)" : String(format: "กำลังเริ่ม… %.0f วินาที", Date().timeIntervalSince(startedAt))
     } else {
-      s = pipe.tta && allow2Pass ? "AI 2 รอบ" : "AI 1 รอบ"
+      s = pipe.usingTwoPass ? "AI 2 รอบ" : "AI 1 รอบ"
       s += String(format: " · เสียงช้ากว่าต้นฉบับ %.1f วินาที", lag)
       if pipe.costSec > 0 { s += String(format: " · เร็ว %.1fx", Double(DSP.SEG) / Double(DSP.SR) / pipe.costSec) }
       if out.holds > 0 { s += " · สะดุด \(out.holds) ครั้ง" }
