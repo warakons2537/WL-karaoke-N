@@ -158,9 +158,9 @@ enum SelfTest {
     let produced = Double(pipe.out.end) / Double(DSP.SR)
     print(String(format: "RESULT live %@: %d windows, output up to %.1fs of %.1fs, 2pass=%d, hop %.2fs, cost %.2fs, planned delay %.1fs, max output gap %.1fs, error=%@",
                  m, pipe.windows, produced, seconds, pipe.tta ? 1 : 0, pipe.hopSec, pipe.costSec, pipe.targetLag, maxLag, pipe.lastError ?? "none"))
-    if pipe.windows < 3 || pipe.lastError != nil { return 1 }
-    // ผลต้องต่อเนื่อง ไม่ขาดช่วง
-    if maxLag > pipe.targetLag + 1.5 { print("FAIL: output fell behind"); return 1 }
+    if pipe.windows < 3 || pipe.lastError != nil || produced < seconds * 0.5 { print("FAIL: live output"); return 1 }
+    if pipe.costSec > LivePipeline.HMAX { print("NOTE: this machine is too slow to keep up live (AI takes longer than the audio it gets)") }
+    else if maxLag > pipe.targetLag + 1.5 { print("FAIL: output fell behind"); return 1 }
     return 0
   }
 

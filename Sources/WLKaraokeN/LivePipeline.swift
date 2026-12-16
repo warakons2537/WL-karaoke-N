@@ -7,6 +7,8 @@ final class LivePipeline {
   static let X = Int(0.15 * Double(DSP.SR))     // ผสมรอยต่อ 0.15 วินาที
   static let VAD_HOP = 882                       // ความดังเสียงร้องทุก 0.02 วินาที
   static let MAX_LAG = 4.5                       // ถ้าแยก 2 รอบแล้วเสียงช้ากว่านี้ ใช้รอบเดียว
+  /// ระยะเลื่อนสูงสุดที่ช่วง 7.8 วินาทียังครอบคลุมต่อกันได้
+  static let HMAX = Double(DSP.SEG - M - X) / Double(DSP.SR) - 0.6
 
   let capture: AudioStore
   let out = AudioStore(channels: 2, seconds: 40)       // ดนตรีที่ตัดเสียงร้องแล้ว
@@ -104,7 +106,7 @@ final class LivePipeline {
   private func adapt() {
     let c2 = 2 * pass + rest, c1 = pass + rest
     func plan(_ c: Double) -> (h: Double, lag: Double) {
-      let h = max(1.0, c * 1.35)
+      let h = min(LivePipeline.HMAX, max(1.0, c * 1.35))
       return (h, Double(LivePipeline.M + LivePipeline.X) / Double(DSP.SR) + h + c + 0.4)
     }
     let p2 = plan(c2), p1 = plan(c1)
@@ -124,8 +126,8 @@ final class LivePipeline {
       out.reset(to: from); vocal.reset(to: from); vad.reset(to: (from + LivePipeline.VAD_HOP - 1) / LivePipeline.VAD_HOP)
     } else {
       from = tailStart
-      if from < base + X {  // ช้าจนช่วงใหม่ไม่ครอบคลุม: ข้ามไป
-        let jump = to - Int(hopSec * Double(DSP.SR))
+      if from < base + X {  // เครื่องช้าจนช่วงใหม่ไม่ครอบคลุม: เว้นเงียบแล้วต่อจากต้นช่วงใหม่
+        let jump = base + Int(0.5 * Double(DSP.SR))
         writeSilence(from: out.end, to: jump)
         from = jump; tailStart = -1
       }
