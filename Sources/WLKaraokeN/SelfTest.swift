@@ -11,6 +11,7 @@ enum SelfTest {
       case "--selftest-quality": return try quality(model: a[2], mode: a[3], voice: a[4])
       case "--selftest-live": return try live(model: a[2], mode: a[3], voice: a[4], seconds: Double(a[5]) ?? 25)
       case "--selftest-lyrics": return try lyrics(model: a[2], aheads: Int32(a[3]) ?? 4, voice: a[4], text: a[5])
+      case "--selftest-lyricslive": return try lyricsLive(model: a[2], aheads: Int32(a[3]) ?? 4, list: a[4], text: a[5])
       default: print("unknown test"); return 2
       }
     } catch { print("ERROR: \(error)"); return 1 }
@@ -197,6 +198,132 @@ enum SelfTest {
     }
     print("RESULT lyrics: position went backwards \(back) times")
     if al.anchors.count < 5 || Double(al.cursor) < 0.6 * Double(doc.keys.count) || back > 0 { print("FAIL: lyrics alignment"); return 1 }
+    return 0
+  }
+
+  // ---------- จำลองการเล่นจริง: แถบเนื้อร้องช้ากว่าเสียงร้องเท่าไร ----------
+  // เสียงร้อง = ไฟล์เสียงทีละบรรทัดต่อกัน (รู้เวลาเริ่มร้องแต่ละบรรทัดแน่นอน)
+  // นาฬิกาจำลอง: AI แยกเสียงได้ล่วงหน้าตำแหน่งที่เล่นอยู่ 1.0 วินาที (+ เวลาที่ให้ดนตรีช้าลงเพิ่ม)
+  // และถือว่า AI ฟังเนื้อร้องใช้เวลาครั้งละ 1.0 วินาที (ประมาณบน M4 ขณะแยกเสียงไปด้วย)
+  static func lyricsLive(model: String, aheads: Int32, list: String, text: String) throws -> Int32 {
+    let SR = DSP.SR
+    let paths = try String(contentsOfFile: list, encoding: .utf8).split(separator: "\n").map(String.init).filter { !$0.isEmpty }
+    let lyr = try String(contentsOfFile: text, encoding: .utf8)
+    let doc = LyricsDoc(text: lyr)
+    guard doc.lines.count == paths.count else { print("FAIL: \(paths.count) audio files for \(doc.lines.count) lines"); return 1 }
+    var voice = [Float](repeating: 0, count: SR)
+    var onsets: [Int] = []
+    for p in paths {
+      let v = try loadMono(p)
+      var a = 0
+      let fr = 441
+      var i = 0
+      while i + fr <= v.count {
+        var e: Float = 0; for j in i..<(i + fr) { e += v[j] * v[j] }
+        if 10 * log10(e / Float(fr) + 1e-10) > -40 { a = i; break }
+        i += fr
+      }
+      onsets.append(voice.count + a)
+      voice += v
+      voice += [Float](repeating: 0, count: Int(0.7 * Double(SR)))
+    }
+    voice += [Float](repeating: 0, count: 2 * SR)
+    guard let w = Whisper(path: model, aheads: aheads, gpu: true) else { print("FAIL: whisper open"); return 1 }
+    let vocal = AudioStore(channels: 1, seconds: 160)
+    let vad = AudioStore(channels: 1, seconds: 160 * 44100 / 882 + 1, rate: 1)
+    let took = 1.0
+    var ok = true
+
+    func fill(_ e: Int) {
+      let a = vocal.end, b = min(e, voice.count)
+      if b > a { voice[a..<b].withUnsafeBufferPointer { vocal.append(planar: $0.baseAddress!, n: b - a) } }
+      let hop = LivePipeline.VAD_HOP
+      var f = vad.end
+      while (f + 1) * hop <= vocal.end {
+        var s: Float = 0
+        for j in (f * hop)..<((f + 1) * hop) { s += voice[j] * voice[j] }
+        var db = 10 * log10(s / Float(hop) + 1e-10)
+        vad.append(planar: &db, n: 1)
+        f += 1
+      }
+    }
+    func median(_ x: [Double]) -> Double { let y = x.sorted(); return y.isEmpty ? .nan : y[y.count / 2] }
+
+    for mode in [LyricsMode.paste, .auto] {
+      let extras = mode == .paste ? [0.0, Engine.LYRIC_DELAY_PASTE] : [0.0, Engine.LYRIC_DELAY_AUTO]
+      for extra in extras {
+        vocal.reset(to: 0); vad.reset(to: 0)
+        let eng = LyricsEngine()
+        eng.setWhisper(w); eng.setMode(mode)
+        if mode == .paste { eng.setLyrics(lyr) }
+        let lead = Int((1.0 + extra) * Double(SR))
+        var pending: (r: LyricsEngine.Result?, at: Int)?
+        var nextRun = 0, runs = 0
+        var realSlow = 0.0
+        var reach = [Int?](repeating: nil, count: doc.lines.count)
+        var seen = [Int?](repeating: nil, count: doc.lines.count)
+        var t = 0
+        while t < voice.count {
+          fill(t + lead)
+          if let p = pending, t >= p.at { if let r = p.r { eng.apply(r) }; pending = nil }
+          if pending == nil, t >= nextRun, let job = eng.makeJob(vocal: vocal, end: vocal.end) {
+            let t0 = Date()
+            let r = LyricsEngine.run(job, vad: vad, whisper: w)
+            realSlow = max(realSlow, Date().timeIntervalSince(t0))
+            runs += 1
+            pending = (r, t + Int(took * Double(SR)))
+            nextRun = t + Int(max(1.0, took * 1.5) * Double(SR))
+          }
+          if mode == .paste {
+            if let pos = eng.pastePosition(at: t, vad: vad) {
+              for k in 0..<doc.lines.count where reach[k] == nil && pos >= Double(doc.lines[k].a) + 0.5 { reach[k] = t }
+            }
+          } else {
+            let L = eng.autoAll()
+            for k in 0..<onsets.count where seen[k] == nil {
+              let lo = onsets[k] - Int(0.3 * Double(SR)), hi = onsets[k] + Int(0.6 * Double(SR))
+              if L.contains(where: { $0.words.contains { $0.t0 >= lo && $0.t0 <= hi } }) { seen[k] = t }
+            }
+          }
+          t += SR / 20
+        }
+        if let p = pending, let r = p.r { eng.apply(r) }
+        let tag = String(format: "%@ extra %.1fs", mode == .paste ? "paste" : "auto", extra)
+        if mode == .paste {
+          var d: [Double] = []
+          var s = ""
+          for k in 0..<doc.lines.count {
+            if let r = reach[k] { let x = Double(r - onsets[k]) / Double(SR); d.append(x); s += String(format: " %+.2f", x) } else { s += " never" }
+          }
+          print(String(format: "RESULT lyricslive %@: %d runs (real slowest %.2fs), bar reaches each line start late by (s):%@ ; median %+.2f s, %d of %d lines reached",
+                       tag, runs, realSlow, s, median(d), d.count, doc.lines.count))
+          if extra > 0 && d.count < (doc.lines.count * 6 + 9) / 10 { ok = false }
+        } else {
+          let L = eng.autoAll()
+          var leads: [Double] = []
+          var s = ""
+          for k in 0..<onsets.count {
+            if let v = seen[k] { let x = Double(onsets[k] - v) / Double(SR); leads.append(x); s += String(format: " %+.2f", x) } else { s += " never" }
+          }
+          // เทียบเนื้อที่ AI เขียนกับเนื้อจริง
+          var keys: [UInt32] = []
+          var bias: [Double] = []
+          for l in L { for wd in l.words { for sc in wd.text.unicodeScalars { if let k = LyricKey.key(sc) { keys.append(k) } } } }
+          for o in onsets {
+            if let first = L.flatMap({ $0.words }).first(where: { $0.t0 >= o - Int(0.3 * Double(SR)) }) { bias.append(Double(first.t0 - o) / Double(SR)) }
+          }
+          let pairs = LyricAligner.localAlign(keys, doc.keys)
+          let acc = Double(pairs.count) / Double(max(1, doc.keys.count))
+          print(String(format: "RESULT lyricslive %@: %d runs (real slowest %.2fs), each line appears before it is sung by (s):%@ ; median %+.2f s",
+                       tag, runs, realSlow, s, median(leads)))
+          print(String(format: "RESULT lyricslive %@: AI wrote %d lines, %.0f%% of the real characters, word time vs real start median %+.2f s",
+                       tag, L.count, acc * 100, median(bias)))
+          for l in L { print("  AI: " + l.words.map { $0.text }.joined()) }
+          if extra > 0 && acc < 0.3 { ok = false }
+        }
+      }
+    }
+    if !ok { print("FAIL: lyrics live simulation") ; return 1 }
     return 0
   }
 }

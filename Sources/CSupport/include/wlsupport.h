@@ -40,6 +40,8 @@ int wl_whisper_run(wl_whisper *w, const float *samples, int n, const char *lang,
 // ข้อมูล token ลำดับ i (เฉพาะ token ข้อความ ไม่รวม token พิเศษ)
 // เขียนไบต์ข้อความ (UTF-8 อาจไม่ครบตัว) ลง buf, คืนความยาว; t0/t1/tdtw หน่วย 10 ms; p = ความมั่นใจ
 int wl_whisper_token(wl_whisper *w, int i, char *buf, int len, int64_t *t0, int64_t *t1, int64_t *tdtw, float *p);
+// ภาษาที่ AI ตรวจพบในการฟังครั้งล่าสุด เช่น "th" "en"
+const char *wl_whisper_lang(wl_whisper *w);
 void wl_whisper_close(wl_whisper *w);
 
 #ifdef __cplusplus

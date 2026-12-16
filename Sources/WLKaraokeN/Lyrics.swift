@@ -179,7 +179,7 @@ final class LyricAligner {
     }
     if t >= last.t {
       let v = Double(voiced(last.t, t)) / Double(DSP.SR)
-      return min(Double(doc.keys.count), Double(last.k) + min(rate * v, 12))
+      return min(Double(doc.keys.count), Double(last.k) + min(rate * v, 30))
     }
     // หาหมุดสองตัวที่ล้อม t
     var lo = 0, hi = anchors.count - 1
@@ -197,5 +197,111 @@ final class LyricAligner {
     let v = Double(voiced(a.t, b.t)) / Double(DSP.SR)
     if b.k - a.k < 8 || v < 1 { return 7 }
     return min(15, max(2, Double(b.k - a.k) / v))
+  }
+}
+
+// ---------- เนื้อเพลงที่ AI ฟังแล้วเขียนเอง ----------
+
+/// ตัวอักษรที่ AI เขียน พร้อมเวลา (เลขตัวอย่าง 44.1 kHz) และความมั่นใจ
+struct TChar { let s: Unicode.Scalar; let t: Int; let p: Float }
+
+struct AutoWord { let text: String; let t0: Int; let t1: Int }
+struct AutoLine { let words: [AutoWord]; let t0: Int; let t1: Int }
+
+/// ต่อผลการฟังแต่ละครั้งเข้าด้วยกันโดยไม่ให้ซ้ำ แล้วแบ่งเป็นบรรทัดตามช่วงที่หยุดร้อง
+final class AutoTranscript {
+  private(set) var committed: [TChar] = []    // ส่วนที่ AI ฟังแน่นอนแล้ว
+  private(set) var tentative: [TChar] = []    // ท้ายช่วงที่ฟังล่าสุด (อาจเปลี่ยนได้ในการฟังครั้งถัดไป)
+  private var cache: [AutoLine] = []
+  private var dirty = true
+  static let STABLE = Int(1.0 * Double(DSP.SR))
+
+  func reset() { committed = []; tentative = []; dirty = true }
+  var isEmpty: Bool { committed.isEmpty && tentative.isEmpty }
+
+  /// คำใบ้ให้ AI: เนื้อที่เขียนไปล่าสุด
+  func promptText(_ n: Int = 40) -> String {
+    var s = String.UnicodeScalarView(); s.append(contentsOf: committed.suffix(n).map { $0.s })
+    return String(s).trimmingCharacters(in: .whitespaces)
+  }
+
+  /// text = สิ่งที่ได้ยินในช่วงเสียงที่จบที่ end (กรองช่วงไม่มีเสียงร้องออกแล้ว)
+  func feed(_ text: [TChar], end: Int) {
+    let lastT = committed.last?.t ?? Int.min / 2
+    var from = text.count
+    // หาว่าท้ายเนื้อที่เขียนแล้วตรงกับตรงไหนของการฟังครั้งนี้ แล้วเอาเฉพาะส่วนที่ต่อจากนั้น
+    let tail = Array(committed.indices.filter { LyricKey.key(committed[$0].s) != nil }.suffix(30))
+    let keyed = text.indices.filter { LyricKey.key(text[$0].s) != nil }
+    var matched = false
+    if tail.count >= 6 && keyed.count >= 6 {
+      let pairs = LyricAligner.localAlign(keyed.map { LyricKey.key(text[$0].s)! }, tail.map { LyricKey.key(committed[$0].s)! })
+      if pairs.count >= 5, let lp = pairs.last, lp.1 >= tail.count - 3 { from = keyed[lp.0] + 1; matched = true }
+    }
+    if !matched { from = text.firstIndex { $0.t > lastT + Int(0.12 * Double(DSP.SR)) } ?? text.count }
+    let minT = matched ? lastT - Int(0.3 * Double(DSP.SR)) : lastT
+    let fresh = text[from...].filter { $0.t >= minT }
+    let cut = end - AutoTranscript.STABLE
+    var add = fresh.filter { $0.t < cut }
+    // ไม่เริ่มบรรทัดด้วยช่องว่าง
+    while committed.isEmpty, let f = add.first, LyricKey.key(f.s) == nil { add.removeFirst() }
+    committed.append(contentsOf: add)
+    tentative = fresh.filter { $0.t >= cut }
+    if committed.count > 6000 { committed.removeFirst(committed.count - 6000) }
+    dirty = true
+  }
+
+  func lines() -> [AutoLine] {
+    if !dirty { return cache }
+    dirty = false
+    let all = committed + tentative
+    var groups: [[TChar]] = []
+    var cur: [TChar] = []
+    var keys = 0
+    var lastKeyT = Int.min / 2
+    let SR = Double(DSP.SR)
+    for c in all {
+      let isKey = LyricKey.key(c.s) != nil
+      if isKey {
+        let gap = Double(c.t - lastKeyT) / SR
+        let brk = keys > 0 && (gap > 0.8 || (keys >= 28 && gap > 0.3) || (keys >= 44 && gap > 0.15) || keys >= 60)
+        if brk { groups.append(cur); cur = []; keys = 0 }
+        keys += 1; lastKeyT = c.t
+      } else if keys >= 44 && c.s == " " {
+        groups.append(cur); cur = []; keys = 0; continue
+      }
+      cur.append(c)
+    }
+    if keys > 0 { groups.append(cur) }
+    cache = groups.compactMap(AutoTranscript.makeLine)
+    return cache
+  }
+
+  private static func makeLine(_ g: [TChar]) -> AutoLine? {
+    var chars = g
+    while let f = chars.first, LyricKey.key(f.s) == nil { chars.removeFirst() }
+    while let l = chars.last, LyricKey.key(l.s) == nil { chars.removeLast() }
+    guard !chars.isEmpty else { return nil }
+    var sv = String.UnicodeScalarView(); sv.append(contentsOf: chars.map { $0.s })
+    let words = LyricsDoc.words(String(sv))
+    var out: [AutoWord] = []
+    var i = 0
+    for w in words {
+      let n = w.unicodeScalars.count
+      let lo = min(i, chars.count)
+      let part = chars[lo..<min(chars.count, lo + n)]
+      i += n
+      let t0 = part.first { LyricKey.key($0.s) != nil }?.t ?? part.first?.t ?? 0
+      let tl = part.last { LyricKey.key($0.s) != nil }?.t ?? t0
+      out.append(AutoWord(text: w, t0: t0, t1: tl))
+    }
+    // เวลาจบของคำ = เวลาเริ่มคำถัดไป (ไม่เกินตัวสุดท้าย + 0.3 วินาที)
+    let pad = Int(0.3 * Double(DSP.SR))
+    var fixed: [AutoWord] = []
+    for (j, w) in out.enumerated() {
+      let next = j + 1 < out.count ? out[j + 1].t0 : w.t1 + pad
+      fixed.append(AutoWord(text: w.text, t0: w.t0, t1: max(w.t0 + 1, min(next, w.t1 + pad))))
+    }
+    guard let f = fixed.first, let l = fixed.last else { return nil }
+    return AutoLine(words: fixed, t0: f.t0, t1: l.t1)
   }
 }

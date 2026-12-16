@@ -74,6 +74,13 @@ jobs:
           if say -v Kanya -o /tmp/t/th.aiff "ช้างช้างช้าง น้องเคยเห็นช้างหรือเปล่า ช้างมันตัวโตไม่เบา จมูกยาวยาวเรียกว่างวง มีเขี้ยวใต้งวงเรียกว่างา มีหูมีตาหางยาว"; then
             afconvert -f WAVE -d LEF32@44100 /tmp/t/th.aiff /tmp/t/th.wav
           fi
+          # เสียงทีละบรรทัด (ไว้วัดว่าแถบเนื้อร้องช้ากว่าเสียงร้องเท่าไร)
+          i=0; : > /tmp/t/en_list.txt
+          while IFS= read -r line; do i=$((i+1)); say -o /tmp/t/en_$i.aiff "$line" </dev/null; afconvert -f WAVE -d LEF32@44100 /tmp/t/en_$i.aiff /tmp/t/en_$i.wav </dev/null; echo /tmp/t/en_$i.wav >> /tmp/t/en_list.txt; done < tests/lyrics_en.txt
+          if test -f /tmp/t/th.wav; then
+            i=0; : > /tmp/t/th_list.txt
+            while IFS= read -r line; do i=$((i+1)); say -v Kanya -o /tmp/t/th_$i.aiff "$line" </dev/null; afconvert -f WAVE -d LEF32@44100 /tmp/t/th_$i.aiff /tmp/t/th_$i.wav </dev/null; echo /tmp/t/th_$i.wav >> /tmp/t/th_list.txt; done < tests/lyrics_th6.txt
+          fi
           ls -la /tmp/t
 
       - name: Test AI separation (all modes, speed)
@@ -105,6 +112,19 @@ jobs:
           curl -fsSL -o /tmp/t/turbo.bin https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin
           BIN="dist/WL Karaoke N.app/Contents/MacOS/WLKaraokeN"
           "$BIN" --selftest-lyrics /tmp/t/turbo.bin 14 /tmp/t/th.wav tests/lyrics_th.txt | tee /tmp/t/lyrics_th.txt
+
+      - name: Test lyrics timing in live play (whisper tiny, English)
+        run: |
+          BIN="dist/WL Karaoke N.app/Contents/MacOS/WLKaraokeN"
+          "$BIN" --selftest-lyricslive /tmp/t/tiny.bin 4 /tmp/t/en_list.txt tests/lyrics_en.txt | tee /tmp/t/lyricslive_en.txt
+
+      - name: Test lyrics timing in live play (whisper large-v3-turbo, Thai)
+        continue-on-error: true
+        run: |
+          test -f /tmp/t/th_list.txt || { echo "no Thai voice on this machine"; exit 0; }
+          test -f /tmp/t/turbo.bin || curl -fsSL -o /tmp/t/turbo.bin https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin
+          BIN="dist/WL Karaoke N.app/Contents/MacOS/WLKaraokeN"
+          "$BIN" --selftest-lyricslive /tmp/t/turbo.bin 14 /tmp/t/th_list.txt tests/lyrics_th6.txt | tee /tmp/t/lyricslive_th.txt
 
       - name: Upload app
         uses: actions/upload-artifact@v4

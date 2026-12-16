@@ -77,6 +77,12 @@ int wl_whisper_token(wl_whisper *w, int i, char *buf, int len, int64_t *t0, int6
   return n;
 }
 
+const char *wl_whisper_lang(wl_whisper *w) {
+  int id = whisper_full_lang_id(w->ctx);
+  const char *s = id >= 0 ? whisper_lang_str(id) : NULL;
+  return s ? s : "";
+}
+
 void wl_whisper_close(wl_whisper *w) {
   if (!w) return;
   whisper_free(w->ctx);

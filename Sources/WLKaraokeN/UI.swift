@@ -67,17 +67,28 @@ struct ContentView: View {
       HStack {
         Text("เนื้อเพลง").font(.headline)
         Spacer()
-        Button("เปิดไฟล์ .txt / .lrc") { e.openLyricsFile() }
+        if e.lyricsMode == .paste { Button("เปิดไฟล์ .txt / .lrc") { e.openLyricsFile() } }
         Button("เริ่มเนื้อเพลงใหม่") { e.restartLyrics() }
         Button("หน้าต่างเนื้อเพลง") { openWindow(id: "lyrics") }
       }
+      Picker("", selection: $e.lyricsMode) {
+        Text("AI ฟังแล้วเขียนเนื้อเอง").tag(LyricsMode.auto)
+        Text("วางเนื้อเพลงเอง").tag(LyricsMode.paste)
+      }
+      .pickerStyle(.segmented).labelsHidden().frame(width: 360)
       whisperRow
       LyricsBox(compact: true).frame(height: 110)
-      Text("วางเนื้อเพลงด้านล่าง (บรรทัดละท่อน) แถบสีจะวิ่งตามเสียงร้องที่ AI ได้ยิน")
-        .font(.caption).foregroundStyle(.secondary)
-      TextEditor(text: $e.lyricsText)
-        .font(.body)
-        .border(Color.secondary.opacity(0.3))
+      if e.lyricsMode == .auto {
+        Text("AI จะฟังเสียงร้องแล้วเขียนเนื้อขึ้นมาเอง (บางคำอาจผิด) ดนตรีจะช้าลงอีกประมาณ \(String(format: "%.1f", Engine.LYRIC_DELAY_AUTO)) วินาที เพื่อให้เนื้อขึ้นก่อนร้อง")
+          .font(.caption).foregroundStyle(.secondary)
+        Spacer()
+      } else {
+        Text("วางเนื้อเพลงด้านล่าง (บรรทัดละท่อน) แถบสีจะวิ่งตามเสียงร้องที่ AI ได้ยิน")
+          .font(.caption).foregroundStyle(.secondary)
+        TextEditor(text: $e.lyricsText)
+          .font(.body)
+          .border(Color.secondary.opacity(0.3))
+      }
     }
     .padding(18)
   }

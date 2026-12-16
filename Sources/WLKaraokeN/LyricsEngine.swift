@@ -1,69 +1,113 @@
 // LyricsEngine.swift — ให้ AI ฟังเสียงร้องเป็นระยะ แล้วบอกว่าตอนนี้ร้องถึงคำไหน
+// สองแบบ: (1) AI ฟังแล้วเขียนเนื้อเอง  (2) ผู้ใช้วางเนื้อเพลงเอง แล้ว AI จับว่าร้องถึงตัวไหน
 import Foundation
 
 struct WordView: Identifiable, Equatable { let id: Int; let text: String; let fill: Double }
 struct LineView: Identifiable, Equatable { let id: Int; let words: [WordView] }
 
+enum LyricsMode: String { case auto, paste }
+
 final class LyricsEngine {
   private let lock = NSLock()
+  private var mode: LyricsMode = .auto
   private var doc: LyricsDoc?
   private var aligner: LyricAligner?
+  private let auto = AutoTranscript()
+  private var autoLang = ""
   private var whisper: Whisper?
   private let queue = DispatchQueue(label: "wl.lyrics", qos: .userInitiated)
   private var busy = false
   private var lastRun = Date.distantPast
-  private var interval: Double = 1.5
+  private var interval: Double = 1.0
   private var shown: Double = -1
+  private var gen = 0
   private(set) var lastHeard = 0
 
-  static let WIN = Int(8.0 * Double(DSP.SR))
+  static let WIN = Int(6.0 * Double(DSP.SR))
+  static let LEAD = Int(0.1 * Double(DSP.SR))     // แสดงล่วงหน้าเล็กน้อย (เผื่อเวลาที่เสียงออกลำโพง)
 
   var hasWhisper: Bool { lock.lock(); defer { lock.unlock() }; return whisper != nil }
   var hasLyrics: Bool { lock.lock(); defer { lock.unlock() }; return !(doc?.lines.isEmpty ?? true) }
+  /// AI ฟังเนื้อร้องกำลังทำงาน (มี AI และมีเนื้อเพลงหรือให้ AI เขียนเอง)
+  var active: Bool { lock.lock(); defer { lock.unlock() }; return whisper != nil && (mode == .auto || !(doc?.lines.isEmpty ?? true)) }
+  var currentMode: LyricsMode { lock.lock(); defer { lock.unlock() }; return mode }
 
   func setLyrics(_ text: String) {
     let d = LyricsDoc(text: text)
-    lock.lock(); doc = d; aligner = LyricAligner(doc: d); shown = -1; lock.unlock()
+    lock.lock(); doc = d; aligner = LyricAligner(doc: d); shown = -1; gen += 1; lock.unlock()
   }
-  func reset() { lock.lock(); aligner?.reset(); shown = -1; lock.unlock() }
+  func setMode(_ m: LyricsMode) { lock.lock(); if mode != m { mode = m; shown = -1; gen += 1 }; lock.unlock() }
+  func reset() { lock.lock(); aligner?.reset(); auto.reset(); autoLang = ""; shown = -1; gen += 1; lock.unlock() }
   func setWhisper(_ w: Whisper?) { lock.lock(); whisper = w; lock.unlock() }
 
-  /// เรียกบ่อย ๆ: ถ้าถึงเวลาและว่าง ให้ AI ฟังเสียงร้อง 8 วินาทีล่าสุด
+  // ---------- การฟังหนึ่งครั้ง ----------
+  struct Job { let mono: [Float]; let start: Int; let end: Int; let lang: String; let prompt: String; let mode: LyricsMode; let gen: Int }
+  struct Result { let job: Job; let lang: String; let kept: [HeardChar]; let keptText: [TChar] }
+
+  /// เตรียมเสียงร้องช่วงล่าสุดที่จบที่ end ; nil = ยังไม่ต้องฟัง
+  func makeJob(vocal: AudioStore, end: Int) -> Job? {
+    lock.lock()
+    let m = mode, g = gen
+    var lang = "", prompt = ""
+    if m == .paste {
+      guard let d = doc, let al = aligner, !d.lines.isEmpty else { lock.unlock(); return nil }
+      lang = d.thai ? "th" : "en"
+      prompt = LyricsEngine.prompt(d, al.cursor)
+    } else {
+      lang = autoLang.isEmpty ? "auto" : autoLang
+      prompt = auto.promptText()
+    }
+    lock.unlock()
+    let start = max(0, end - LyricsEngine.WIN)
+    if end - start < DSP.SR * 2 { return nil }
+    var mono = [Float](repeating: 0, count: end - start)
+    mono.withUnsafeMutableBufferPointer { vocal.read(from: start, count: end - start, into: $0.baseAddress!) }
+    return Job(mono: mono, start: start, end: end, lang: lang, prompt: prompt, mode: m, gen: g)
+  }
+
+  /// ให้ AI ฟัง (ใช้เวลา) ; nil = ไม่มีเสียงร้อง
+  static func run(_ job: Job, vad: AudioStore, whisper w: Whisper) -> Result? {
+    var e: Float = 0; for x in job.mono { e += x * x }
+    let db = 10 * log10(e / Float(job.mono.count) + 1e-10)
+    if db <= -50 { return nil }
+    let h = w.listen(mono44: job.mono, start: job.start, lang: job.lang, prompt: job.prompt)
+    // ใช้เฉพาะตัวที่อยู่ในช่วงที่มีเสียงร้องจริง (กัน AI เดาเนื้อจากคำใบ้หรือจากดนตรี)
+    let thr = threshold(vad: vad, around: job.end)
+    let kept = h.chars.filter { isVoiced(vad: vad, t: $0.t, thr: thr) }
+    let keptText = h.text.filter { isVoiced(vad: vad, t: $0.t, thr: thr) }
+    return Result(job: job, lang: h.lang, kept: kept, keptText: keptText)
+  }
+
+  func apply(_ r: Result) {
+    lock.lock(); defer { lock.unlock() }
+    guard r.job.gen == gen else { return }      // ผลเก่า (เปลี่ยนเพลง/เปลี่ยนแบบไปแล้ว)
+    if r.job.mode == .paste {
+      aligner?.feed(r.kept, now: r.job.end)
+    } else {
+      if autoLang.isEmpty, r.kept.count >= 8, !r.lang.isEmpty { autoLang = r.lang }
+      auto.feed(r.keptText, end: r.job.end)
+    }
+    lastHeard = r.kept.count
+  }
+
+  /// เรียกบ่อย ๆ: ถ้าถึงเวลาและว่าง ให้ AI ฟังเสียงร้องช่วงล่าสุด
   func tick(vocal: AudioStore, vad: AudioStore) {
     lock.lock()
-    guard !busy, let w = whisper, let d = doc, let al = aligner, !d.lines.isEmpty,
-          Date().timeIntervalSince(lastRun) >= interval else { lock.unlock(); return }
-    busy = true; lastRun = Date()
-    let cursor = al.cursor
+    guard !busy, let w = whisper, Date().timeIntervalSince(lastRun) >= interval else { lock.unlock(); return }
     lock.unlock()
-    let end = vocal.end
-    let start = max(0, end - LyricsEngine.WIN)
-    if end - start < DSP.SR * 2 { lock.lock(); busy = false; lock.unlock(); return }
+    guard let job = makeJob(vocal: vocal, end: vocal.end) else { return }
+    lock.lock(); busy = true; lastRun = Date(); lock.unlock()
     queue.async { [weak self] in
-      guard let self else { return }
       let t0 = Date()
-      var mono = [Float](repeating: 0, count: end - start)
-      mono.withUnsafeMutableBufferPointer { vocal.read(from: start, count: end - start, into: $0.baseAddress!) }
-      // ไม่มีเสียงร้อง: ไม่ต้องฟัง
-      var e: Float = 0; for x in mono { e += x * x }
-      let db = 10 * log10(e / Float(mono.count) + 1e-10)
-      if db > -50 {
-        let heard = w.hear(mono44: mono, start: start, lang: d.thai ? "th" : "en", prompt: self.prompt(d, cursor))
-        // ใช้เฉพาะตัวที่อยู่ในช่วงที่มีเสียงร้องจริง (กัน AI เดาเนื้อจากคำใบ้)
-        let thr = LyricsEngine.threshold(vad: vad, around: end)
-        let kept = heard.filter { LyricsEngine.isVoiced(vad: vad, t: $0.t, thr: thr) }
-        self.lock.lock()
-        self.aligner?.feed(kept, now: end)
-        self.lastHeard = kept.count
-        self.lock.unlock()
-      }
+      if let r = LyricsEngine.run(job, vad: vad, whisper: w) { self?.apply(r) }
       let took = Date().timeIntervalSince(t0)
-      self.lock.lock(); self.busy = false; self.interval = max(1.5, took * 2); self.lock.unlock()
+      guard let self else { return }
+      self.lock.lock(); self.busy = false; self.interval = max(1.0, took * 1.5); self.lock.unlock()
     }
   }
 
   /// คำใบ้ให้ AI: เนื้อเพลงบรรทัดปัจจุบันและบรรทัดถัดไป
-  private func prompt(_ d: LyricsDoc, _ cursor: Int) -> String {
+  static func prompt(_ d: LyricsDoc, _ cursor: Int) -> String {
     let li = d.line(containing: cursor)
     let a = max(0, li), b = min(d.lines.count, li + 2)
     return d.lines[a..<b].map { $0.text }.joined(separator: " ")
@@ -96,9 +140,24 @@ final class LyricsEngine {
     return n
   }
 
-  /// บรรทัดที่ควรแสดงตอนเวลา t (เลขตัวอย่างของเสียงที่รับเข้ามา)
-  func lines(at t: Int, vad: AudioStore) -> (LineView?, LineView?) {
+  /// บรรทัดที่ควรแสดงตอนเวลา t (เลขตัวอย่างของเสียงที่รับเข้ามา ณ ตำแหน่งที่กำลังเล่น)
+  func lines(at t0: Int, vad: AudioStore) -> (LineView?, LineView?) {
     lock.lock(); defer { lock.unlock() }
+    let t = t0 >= 0 ? t0 + LyricsEngine.LEAD : t0
+    return mode == .auto ? autoLines(at: t) : pasteLines(at: t, vad: vad)
+  }
+
+  /// ตำแหน่งตัวอักษรของเนื้อเพลงที่วางไว้ ณ เวลา t (ไว้ทดสอบ)
+  func pastePosition(at t: Int, vad: AudioStore) -> Double? {
+    lock.lock(); defer { lock.unlock() }
+    let thr = LyricsEngine.threshold(vad: vad, around: t)
+    return aligner?.position(at: t + LyricsEngine.LEAD) { LyricsEngine.voiced(vad: vad, $0, $1, thr: thr) }
+  }
+
+  /// บรรทัดที่ AI เขียนเองทั้งหมด (ไว้ทดสอบ)
+  func autoAll() -> [AutoLine] { lock.lock(); defer { lock.unlock() }; return auto.lines() }
+
+  private func pasteLines(at t: Int, vad: AudioStore) -> (LineView?, LineView?) {
     guard let d = doc, !d.lines.isEmpty else { return (nil, nil) }
     let thr = LyricsEngine.threshold(vad: vad, around: t)
     var pos = t >= 0 ? (aligner?.position(at: t) { LyricsEngine.voiced(vad: vad, $0, $1, thr: thr) } ?? -1) : -1
@@ -115,5 +174,21 @@ final class LyricsEngine {
       })
     }
     return (view(li, pos), view(li + 1, -1))
+  }
+
+  private func autoLines(at t: Int) -> (LineView?, LineView?) {
+    let L = auto.lines()
+    guard !L.isEmpty, t >= 0 else { return (nil, nil) }
+    // บรรทัดปัจจุบัน = บรรทัดล่าสุดที่เริ่มแล้ว (ขึ้นบรรทัดใหม่ก่อนร้องเล็กน้อย)
+    let preview = Int(0.4 * Double(DSP.SR))
+    let li = L.lastIndex { $0.t0 <= t + preview } ?? 0
+    func view(_ i: Int, fill: Bool) -> LineView? {
+      guard i < L.count else { return nil }
+      return LineView(id: L[i].t0, words: L[i].words.enumerated().map { j, w in
+        let f = fill ? min(1, max(0, Double(t - w.t0) / Double(max(1, w.t1 - w.t0)))) : 0
+        return WordView(id: L[i].t0 &+ j, text: w.text, fill: f)
+      })
+    }
+    return (view(li, fill: true), view(li + 1, fill: false))
   }
 }

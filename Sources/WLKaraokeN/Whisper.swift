@@ -18,12 +18,21 @@ final class Whisper {
   }
   deinit { wl_whisper_close(w) }
 
+  /// ผลการฟังหนึ่งครั้ง: chars = ตัวอักษรหลักที่ใช้เทียบ, text = ทุกตัว (รวมช่องว่าง) ไว้แสดงผล, lang = ภาษาที่ AI ใช้
+  struct Heard { var chars: [HeardChar] = []; var text: [TChar] = []; var lang = "" }
+
   /// mono44 = เสียงร้องโมโน 44.1 kHz เริ่มที่ตัวอย่าง start ; คืนตัวอักษรที่ได้ยินพร้อมเวลา (เลขตัวอย่าง 44.1 kHz)
   func hear(mono44: [Float], start: Int, lang: String, prompt: String) -> [HeardChar] {
+    listen(mono44: mono44, start: start, lang: lang, prompt: prompt).chars
+  }
+
+  func listen(mono44: [Float], start: Int, lang: String, prompt: String) -> Heard {
     let pcm16 = Whisper.to16k(mono44)
     let threads = max(2, ProcessInfo.processInfo.activeProcessorCount / 2)
     let n = wl_whisper_run(w, pcm16, Int32(pcm16.count), lang, prompt, Int32(threads))
-    if n <= 0 { return [] }
+    if n <= 0 { return Heard() }
+    var res = Heard()
+    res.lang = String(cString: wl_whisper_lang(w))
     struct Tok { var bytes: [UInt8]; var t0: Int; var t1: Int; var p: Float }
     var toks: [Tok] = []
     var buf = [CChar](repeating: 0, count: 256)
@@ -49,7 +58,6 @@ final class Whisper {
         conf.append(t.p)
       }
     }
-    var out: [HeardChar] = []
     var i = 0
     let skip = start + Int(0.4 * Double(DSP.SR))   // ต้นช่วงอาจเป็นคำที่ถูกตัดครึ่ง
     while i < all.count {
@@ -58,13 +66,16 @@ final class Whisper {
       var v: UInt32 = len == 1 ? UInt32(b) : len == 2 ? UInt32(b & 0x1F) : len == 3 ? UInt32(b & 0x0F) : UInt32(b & 0x07)
       var good = i + len <= all.count
       if good { for k in 1..<len { let c = all[i + k]; if c >> 6 != 0x2 { good = false; break }; v = (v << 6) | UInt32(c & 0x3F) } }
-      if good, let sc = Unicode.Scalar(v), let key = LyricKey.key(sc) {
+      if good, let sc = Unicode.Scalar(v) {
         let t = start + Int(times[i] * 441)   // หน่วย 10 ms → ตัวอย่าง 44.1 kHz
-        if t >= skip { out.append(HeardChar(key: key, t: t, ok: conf[i] >= 0.2)) }
+        if t >= skip {
+          res.text.append(TChar(s: sc, t: t, p: conf[i]))
+          if let key = LyricKey.key(sc) { res.chars.append(HeardChar(key: key, t: t, ok: conf[i] >= 0.2)) }
+        }
       }
       i += good ? len : 1
     }
-    return out
+    return res
   }
 
   static func to16k(_ x: [Float]) -> [Float] {

@@ -22,6 +22,7 @@ final class Engine: ObservableObject {
   @Published var guide = 0 { didSet { player?.setGuide(guide); UserDefaults.standard.set(guide, forKey: "guide") } }   // เสียงนักร้องนำทาง %
   // เนื้อเพลง
   @Published var lyricsText = "" { didSet { lyricsChanged() } }
+  @Published var lyricsMode: LyricsMode = .auto { didSet { lyrics.setMode(lyricsMode); UserDefaults.standard.set(lyricsMode.rawValue, forKey: "lyricsMode") } }
   @Published private(set) var line1: LineView?
   @Published private(set) var line2: LineView?
   @Published private(set) var heardStatus = ""
@@ -44,11 +45,23 @@ final class Engine: ObservableObject {
     try? FileManager.default.createDirectory(at: u, withIntermediateDirectories: true)
     return u
   }
+  /// ให้ดนตรีช้าลงเพิ่มเมื่อ AI ฟังเนื้อร้องทำงาน เพื่อให้ AI ได้ยินเสียงร้องก่อนเสียงจะออกลำโพง
+  /// (แถบเนื้อร้องไม่ต้องเดาล่วงหน้า และเนื้อที่ AI เขียนเองขึ้นก่อนร้อง)
+  nonisolated static let LYRIC_DELAY_PASTE = 1.5
+  nonisolated static let LYRIC_DELAY_AUTO = 2.5
+  private var lyricDelay: Double {
+    guard lyrics.active else { return 0 }
+    return lyrics.currentMode == .auto ? Engine.LYRIC_DELAY_AUTO : Engine.LYRIC_DELAY_PASTE
+  }
+
   static var modelPath: String? { Bundle.main.path(forResource: "htdemucs_vocals", ofType: "onnx") }
   var whisperPath: URL { Engine.supportDir.appendingPathComponent(Whisper.modelFile) }
 
   init() {
     lyricsText = UserDefaults.standard.string(forKey: "lyrics") ?? ""
+    lyricsMode = LyricsMode(rawValue: UserDefaults.standard.string(forKey: "lyricsMode") ?? "") ?? .auto
+    lyrics.setLyrics(lyricsText)      // didSet ไม่ทำงานใน init
+    lyrics.setMode(lyricsMode)
     guide = UserDefaults.standard.integer(forKey: "guide")
     refreshApps()
     prepareAI()
@@ -111,7 +124,7 @@ final class Engine: ObservableObject {
     let app = selectedApp
     let old = pipeline
     let capture = self.capture, tap = self.tap
-    let allow = allow2Pass, strong = self.strong, key = self.key, guide = self.guide
+    let allow = allow2Pass, strong = self.strong, key = self.key, guide = self.guide, extra = lyricDelay
     ctl.async { [weak self] in
       old?.stopAndWait()
       let pipe = LivePipeline(capture: capture, separator: sep)
@@ -123,7 +136,7 @@ final class Engine: ObservableObject {
       do {
         try tap.start(app: app)
         pipe.start()
-        try out.start(lag: pipe.targetLag)
+        try out.start(lag: pipe.targetLag + extra)
       } catch { err = "\(error)"; tap.stop(); pipe.stop(); out.stop() }
       Task { @MainActor in
         guard let self else { return }
@@ -193,7 +206,7 @@ final class Engine: ObservableObject {
   // MARK: อัปเดตหน้าจอ 30 ครั้งต่อวินาที
   private func tick() {
     guard running, let pipe = pipeline, let out = player else { return }
-    out.setTargetLag(pipe.targetLag)
+    out.setTargetLag(pipe.targetLag + lyricDelay)
     lyrics.tick(vocal: pipe.vocal, vad: pipe.vad)
     let (a, b) = lyrics.lines(at: out.playIndex, vad: pipe.vad)
     if a != line1 { line1 = a }
@@ -210,7 +223,11 @@ final class Engine: ObservableObject {
       if out.holds > 0 { s += " · สะดุด \(out.holds) ครั้ง" }
     }
     if status != s { status = s }
-    let h = lyrics.hasLyrics ? (whisperState == .ready ? "AI ฟังเนื้อร้อง: ได้ยิน \(lyrics.lastHeard) ตัวล่าสุด" : "") : ""
+    var h = ""
+    if lyrics.active {
+      h = lyricsMode == .auto ? "AI กำลังเขียนเนื้อร้องจากเสียงร้อง: ได้ยิน \(lyrics.lastHeard) ตัวล่าสุด"
+                              : "AI ฟังเนื้อร้อง: ได้ยิน \(lyrics.lastHeard) ตัวล่าสุด"
+    }
     if heardStatus != h { heardStatus = h }
   }
 }
