@@ -5,7 +5,7 @@ import Foundation
 struct WordView: Identifiable, Equatable { let id: Int; let text: String; let fill: Double }
 struct LineView: Identifiable, Equatable { let id: Int; let words: [WordView] }
 
-enum LyricsMode: String { case auto, paste }
+enum LyricsMode: String { case auto, paste, off }
 
 final class LyricsEngine {
   private let lock = NSLock()
@@ -13,7 +13,8 @@ final class LyricsEngine {
   private var doc: LyricsDoc?
   private var aligner: LyricAligner?
   private let auto = AutoTranscript()
-  private var autoLang = ""
+  private var autoLang = "th"          // ภาษาที่ให้ AI เขียนเนื้อ (ผู้ใช้เลือก: th / en)
+  private var lastEnd = -1
   private var whisper: Whisper?
   private let queue = DispatchQueue(label: "wl.lyrics", qos: .userInitiated)
   private var busy = false
@@ -29,7 +30,7 @@ final class LyricsEngine {
   var hasWhisper: Bool { lock.lock(); defer { lock.unlock() }; return whisper != nil }
   var hasLyrics: Bool { lock.lock(); defer { lock.unlock() }; return !(doc?.lines.isEmpty ?? true) }
   /// AI ฟังเนื้อร้องกำลังทำงาน (มี AI และมีเนื้อเพลงหรือให้ AI เขียนเอง)
-  var active: Bool { lock.lock(); defer { lock.unlock() }; return whisper != nil && (mode == .auto || !(doc?.lines.isEmpty ?? true)) }
+  var active: Bool { lock.lock(); defer { lock.unlock() }; return whisper != nil && (mode == .auto || (mode == .paste && !(doc?.lines.isEmpty ?? true))) }
   var currentMode: LyricsMode { lock.lock(); defer { lock.unlock() }; return mode }
 
   func setLyrics(_ text: String) {
@@ -37,7 +38,11 @@ final class LyricsEngine {
     lock.lock(); doc = d; aligner = LyricAligner(doc: d); shown = -1; gen += 1; lock.unlock()
   }
   func setMode(_ m: LyricsMode) { lock.lock(); if mode != m { mode = m; shown = -1; gen += 1 }; lock.unlock() }
-  func reset() { lock.lock(); aligner?.reset(); auto.reset(); autoLang = ""; shown = -1; gen += 1; lock.unlock() }
+  func reset() { lock.lock(); aligner?.reset(); auto.reset(); shown = -1; lastEnd = -1; gen += 1; lock.unlock() }
+  /// ภาษาของเนื้อที่ให้ AI เขียนเอง ("th" หรือ "en")
+  func setLang(_ l: String) { lock.lock(); if autoLang != l { autoLang = l; auto.reset(); shown = -1; gen += 1 }; lock.unlock() }
+  /// ฟังห่างขึ้น ไม่ให้ AI ฟังเนื้อร้องแย่งเครื่องกับ AI ตัดเสียงร้อง
+  static func nextInterval(took: Double) -> Double { max(1.5, took * 2.0) }
   func setWhisper(_ w: Whisper?) { lock.lock(); whisper = w; lock.unlock() }
 
   // ---------- การฟังหนึ่งครั้ง ----------
@@ -49,12 +54,13 @@ final class LyricsEngine {
     lock.lock()
     let m = mode, g = gen
     var lang = "", prompt = ""
+    if m == .off { lock.unlock(); return nil }
     if m == .paste {
       guard let d = doc, let al = aligner, !d.lines.isEmpty else { lock.unlock(); return nil }
       lang = d.thai ? "th" : "en"
       prompt = LyricsEngine.prompt(d, al.cursor)
     } else {
-      lang = autoLang.isEmpty ? "auto" : autoLang
+      lang = autoLang
       prompt = auto.promptText()
     }
     lock.unlock()
@@ -83,7 +89,6 @@ final class LyricsEngine {
     if r.job.mode == .paste {
       aligner?.feed(r.kept, now: r.job.end)
     } else {
-      if autoLang.isEmpty, r.kept.count >= 8, !r.lang.isEmpty { autoLang = r.lang }
       auto.feed(r.keptText, end: r.job.end)
     }
     lastHeard = r.kept.count
@@ -92,16 +97,17 @@ final class LyricsEngine {
   /// เรียกบ่อย ๆ: ถ้าถึงเวลาและว่าง ให้ AI ฟังเสียงร้องช่วงล่าสุด
   func tick(vocal: AudioStore, vad: AudioStore) {
     lock.lock()
-    guard !busy, let w = whisper, Date().timeIntervalSince(lastRun) >= interval else { lock.unlock(); return }
+    // ไม่ฟังซ้ำช่วงเดิม (เช่น ตอนหยุดวิดีโอ เสียงร้องไม่เพิ่ม)
+    guard !busy, let w = whisper, vocal.end != lastEnd, Date().timeIntervalSince(lastRun) >= interval else { lock.unlock(); return }
     lock.unlock()
     guard let job = makeJob(vocal: vocal, end: vocal.end) else { return }
-    lock.lock(); busy = true; lastRun = Date(); lock.unlock()
+    lock.lock(); busy = true; lastRun = Date(); lastEnd = job.end; lock.unlock()
     queue.async { [weak self] in
       let t0 = Date()
       if let r = LyricsEngine.run(job, vad: vad, whisper: w) { self?.apply(r) }
       let took = Date().timeIntervalSince(t0)
       guard let self else { return }
-      self.lock.lock(); self.busy = false; self.interval = max(1.0, took * 1.5); self.lock.unlock()
+      self.lock.lock(); self.busy = false; self.interval = LyricsEngine.nextInterval(took: took); self.lock.unlock()
     }
   }
 
@@ -160,7 +166,11 @@ final class LyricsEngine {
   func lines(at t0: Int, vad: AudioStore) -> (LineView?, LineView?) {
     lock.lock(); defer { lock.unlock() }
     let t = t0 >= 0 ? t0 + LyricsEngine.LEAD : t0
-    return mode == .auto ? autoLines(at: t) : pasteLines(at: t, vad: vad)
+    switch mode {
+    case .auto: return autoLines(at: t)
+    case .paste: return pasteLines(at: t, vad: vad)
+    case .off: return (nil, nil)
+    }
   }
 
   /// ตำแหน่งตัวอักษรของเนื้อเพลงที่วางไว้ ณ เวลา t (ไว้ทดสอบ)

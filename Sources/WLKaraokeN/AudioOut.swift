@@ -102,10 +102,12 @@ final class AudioOut {
       rate = abs(err) < 0.04 ? 1 : 1 + max(-0.005, min(0.005, err * 0.01))
     }
     let gTarget = Float(wl_atomic_load(guidePtr)) / 100
+    let paused = capture.paused      // ต้นทางหยุดเล่น: ค่อย ๆ เงียบ แล้วหยุดอยู่ที่จุดเดิม จนเสียงกลับมา
     var held = false
     for j in 0..<n {
+      if paused && gain <= 0 { L[j] = 0; R[j] = 0; continue }
       if p + 1 < outEnd {
-        gain = min(1, gain + 1.0 / 256)
+        gain = paused ? max(0, gain - 1.0 / 256) : min(1, gain + 1.0 / 256)
         guideGain += (gTarget - guideGain) * (1.0 / 2048)
         let f = Float(frac)
         var l = out.get(0, p) * (1 - f) + out.get(0, p + 1) * f
@@ -119,8 +121,8 @@ final class AudioOut {
         while frac >= 1 { frac -= 1; p += 1 }
       } else {
         // ดนตรียังไม่พร้อม: หยุดรอ (ระยะช้าจะเพิ่มขึ้นเอง)
-        if gain > 0 { wl_atomic_add(holdsPtr, 1) }
-        held = true
+        if gain > 0 && !paused { wl_atomic_add(holdsPtr, 1) }
+        held = !paused
         gain = 0
         L[j] = 0; R[j] = 0
       }

@@ -254,7 +254,7 @@ enum SelfTest {
       for extra in extras {
         vocal.reset(to: 0); vad.reset(to: 0)
         let eng = LyricsEngine()
-        eng.setWhisper(w); eng.setMode(mode)
+        eng.setWhisper(w); eng.setMode(mode); eng.setLang(doc.thai ? "th" : "en")
         if mode == .paste { eng.setLyrics(lyr) }
         let lead = Int((1.0 + extra) * Double(SR))
         var pending: (r: LyricsEngine.Result?, at: Int)?
@@ -276,7 +276,7 @@ enum SelfTest {
             }
             runs += 1
             pending = (r, t + Int(took * Double(SR)))
-            nextRun = t + Int(max(1.0, took * 1.5) * Double(SR))
+            nextRun = t + Int(LyricsEngine.nextInterval(took: took) * Double(SR))
           }
           if mode == .paste {
             if let pos = eng.pastePosition(at: t, vad: vad) {

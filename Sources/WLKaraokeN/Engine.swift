@@ -23,6 +23,7 @@ final class Engine: ObservableObject {
   // เนื้อเพลง
   @Published var lyricsText = "" { didSet { lyricsChanged() } }
   @Published var lyricsMode: LyricsMode = .auto { didSet { lyrics.setMode(lyricsMode); UserDefaults.standard.set(lyricsMode.rawValue, forKey: "lyricsMode") } }
+  @Published var lyricsLang = "th" { didSet { lyrics.setLang(lyricsLang); UserDefaults.standard.set(lyricsLang, forKey: "lyricsLang") } }   // ภาษาเนื้อที่ AI เขียน
   @Published private(set) var line1: LineView?
   @Published private(set) var line2: LineView?
   @Published private(set) var heardStatus = ""
@@ -62,6 +63,8 @@ final class Engine: ObservableObject {
     lyricsMode = LyricsMode(rawValue: UserDefaults.standard.string(forKey: "lyricsMode") ?? "") ?? .auto
     lyrics.setLyrics(lyricsText)      // didSet ไม่ทำงานใน init
     lyrics.setMode(lyricsMode)
+    lyricsLang = UserDefaults.standard.string(forKey: "lyricsLang") == "en" ? "en" : "th"
+    lyrics.setLang(lyricsLang)
     guide = UserDefaults.standard.integer(forKey: "guide")
     refreshApps()
     prepareAI()

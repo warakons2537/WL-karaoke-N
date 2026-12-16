@@ -89,6 +89,9 @@ final class AudioTap {
   private let convQueue = DispatchQueue(label: "wl.tap.conv", qos: .userInteractive)
   private var raw: AudioStore!          // เสียงดิบที่อัตราของอุปกรณ์
   private var rawRead = 0
+  private var silentRun = 0             // จำนวนตัวอย่างที่เงียบสนิทติดกัน
+  /// เงียบสนิทนานเท่านี้ = ต้นทางหยุดเล่น (เพลงจริงแทบไม่มีช่วงเงียบสนิทกลางเพลง)
+  static let PAUSE_AFTER = Int(0.25 * Double(DSP.SR))
   private var rate: Double = 48000
   private var converter: AVAudioConverter?
   private var timer: DispatchSourceTimer?
@@ -139,6 +142,7 @@ final class AudioTap {
 
     raw = AudioStore(channels: 2, seconds: 8, rate: Int(rate))
     rawRead = 0
+    silentRun = 0
     if abs(rate - Double(DSP.SR)) > 0.5 {
       let inF = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: rate, channels: 2, interleaved: false)!
       let outF = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: Double(DSP.SR), channels: 2, interleaved: false)!
@@ -211,7 +215,7 @@ final class AudioTap {
       var tmp = [Float](repeating: 0, count: 2 * n)
       tmp.withUnsafeMutableBufferPointer { raw.read(from: rawRead, count: n, into: $0.baseAddress!) }
       rawRead += n
-      tmp.withUnsafeBufferPointer { store.append(planar: $0.baseAddress!, n: n) }
+      tmp.withUnsafeBufferPointer { push($0, n: n) }
       return
     }
     let inBuf = AVAudioPCMBuffer(pcmFormat: conv.inputFormat, frameCapacity: AVAudioFrameCount(n))!
@@ -232,6 +236,20 @@ final class AudioTap {
     if m == 0 { return }
     var planar = [Float](repeating: 0, count: 2 * m)
     for c in 0..<2 { let s = outBuf.floatChannelData![c]; for j in 0..<m { planar[c * m + j] = s[j] } }
-    planar.withUnsafeBufferPointer { store.append(planar: $0.baseAddress!, n: m) }
+    planar.withUnsafeBufferPointer { push($0, n: m) }
+  }
+
+  /// ต่อเสียงลง store ; ถ้าเงียบสนิทเกิน PAUSE_AFTER ถือว่าต้นทางหยุด: ไม่เก็บเสียงเงียบ และบอกตัวเล่นให้หยุดรอ
+  private func push(_ planar: UnsafeBufferPointer<Float>, n: Int) {
+    var peak: Float = 0
+    for x in planar { peak = max(peak, abs(x)) }
+    if peak < 1e-6 {
+      silentRun += n
+      if silentRun > AudioTap.PAUSE_AFTER { if !store.paused { store.paused = true }; return }
+    } else {
+      silentRun = 0
+      if store.paused { store.paused = false }
+    }
+    store.append(planar: planar.baseAddress!, n: n)
   }
 }

@@ -9,6 +9,7 @@ final class AudioStore {
   private let mask: Int
   let buf: UnsafeMutablePointer<Float>   // channel-major: ch * cap + (i & mask)
   private let endPtr = UnsafeMutablePointer<wl_atomic64>.allocate(capacity: 1)
+  private let pausedPtr = UnsafeMutablePointer<wl_atomic64>.allocate(capacity: 1)
 
   init(channels: Int, seconds: Double, rate: Int = DSP.SR) {
     self.channels = channels
@@ -17,13 +18,20 @@ final class AudioStore {
     buf = .allocate(capacity: channels * c)
     buf.initialize(repeating: 0, count: channels * c)
     endPtr.initialize(to: wl_atomic64(v: 0))
+    pausedPtr.initialize(to: wl_atomic64(v: 0))
   }
-  deinit { buf.deallocate(); endPtr.deallocate() }
+  deinit { buf.deallocate(); endPtr.deallocate(); pausedPtr.deallocate() }
+
+  /// เสียงต้นทางเงียบสนิท (เช่น กดหยุดวิดีโอ): ไม่เก็บเสียงเงียบต่อ และให้ตัวเล่นหยุดรอที่จุดเดิม
+  var paused: Bool {
+    get { wl_atomic_load(pausedPtr) != 0 }
+    set { wl_atomic_store(pausedPtr, newValue ? 1 : 0) }
+  }
 
   /// ตำแหน่งถัดจากตัวอย่างสุดท้ายที่เขียนเสร็จ
   var end: Int { Int(wl_atomic_load(endPtr)) }
   func setEnd(_ v: Int) { wl_atomic_store(endPtr, Int64(v)) }
-  func reset(to v: Int = 0) { setEnd(v) }
+  func reset(to v: Int = 0) { setEnd(v); paused = false }
 
   @inline(__always) func put(_ ch: Int, _ i: Int, _ v: Float) { buf[ch * cap + (i & mask)] = v }
   @inline(__always) func get(_ ch: Int, _ i: Int) -> Float { buf[ch * cap + (i & mask)] }

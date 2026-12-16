@@ -74,11 +74,27 @@ struct ContentView: View {
       Picker("", selection: $e.lyricsMode) {
         Text("AI ฟังแล้วเขียนเนื้อเอง").tag(LyricsMode.auto)
         Text("วางเนื้อเพลงเอง").tag(LyricsMode.paste)
+        Text("ไม่แสดงเนื้อ").tag(LyricsMode.off)
       }
-      .pickerStyle(.segmented).labelsHidden().frame(width: 360)
-      whisperRow
-      LyricsBox(compact: true).frame(height: 110)
+      .pickerStyle(.segmented).labelsHidden().frame(width: 460)
       if e.lyricsMode == .auto {
+        HStack(spacing: 10) {
+          Text("ภาษาของเพลง")
+          Picker("", selection: $e.lyricsLang) {
+            Text("ไทย").tag("th"); Text("อังกฤษ").tag("en")
+          }
+          .pickerStyle(.segmented).labelsHidden().frame(width: 160)
+        }
+      }
+      if e.lyricsMode != .off {
+        whisperRow
+        LyricsBox(compact: true).frame(height: 110)
+      }
+      if e.lyricsMode == .off {
+        Text("ไม่ใช้ AI ฟังเนื้อร้อง ดนตรีจึงไม่ต้องช้าลงเพิ่ม (เลือกก่อนกดเริ่มจะได้ผลทันที)")
+          .font(.caption).foregroundStyle(.secondary)
+        Spacer()
+      } else if e.lyricsMode == .auto {
         Text("AI จะฟังเสียงร้องแล้วเขียนเนื้อขึ้นมาเอง (บางคำอาจผิด) ดนตรีจะช้าลงอีกประมาณ \(String(format: "%.1f", Engine.LYRIC_DELAY_AUTO)) วินาที เพื่อให้เนื้อขึ้นก่อนร้อง")
           .font(.caption).foregroundStyle(.secondary)
         Spacer()
