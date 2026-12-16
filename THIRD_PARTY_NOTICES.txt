@@ -22,17 +22,9 @@
    OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
    SOFTWARE.
 
-2) whisper.cpp และ ggml (รวมอยู่ในตัวโปรแกรม) ใช้รัน AI ฟังเนื้อร้อง
-   https://github.com/ggml-org/whisper.cpp
-   MIT License, Copyright (c) 2023-2024 The ggml authors
-   (ข้อความอนุญาตเหมือนข้อ 1 ทุกประการ)
-
-3) โมเดล AI HTDemucs (รุ่นที่ฝึกเฉพาะเสียงร้อง) แปลงเป็นตัวเลขแบบ fp32 แล้ว (Contents/Resources/htdemucs_vocals.onnx)
+2) โมเดล AI HTDemucs (รุ่นที่ฝึกเฉพาะเสียงร้อง) แปลงเป็นตัวเลขแบบ fp32 แล้ว (Contents/Resources/htdemucs_vocals.onnx)
    Demucs โดย Meta AI Research, MIT License  https://github.com/facebookresearch/demucs
    ไฟล์ ONNX ต้นทาง (MIT): https://huggingface.co/monteslu/htdemucs-ft-webgpu
 
-4) โมเดล AI Whisper large-v3-turbo (ดาวน์โหลดเมื่อผู้ใช้กดปุ่ม ไม่ได้อยู่ในแอป)
-   โมเดลโดย OpenAI, MIT License  https://github.com/openai/whisper
-   ไฟล์แบบ ggml: https://huggingface.co/ggerganov/whisper.cpp
-
-เนื้อเพลง: แอปไม่มีและไม่ค้นเนื้อเพลงให้ ผู้ใช้วางหรือเปิดไฟล์เนื้อเพลงเอง เนื้อเพลงเป็นลิขสิทธิ์ของเจ้าของเพลง
+เนื้อเพลง: แอปค้นเนื้อเพลงจาก LRCLIB (https://lrclib.net) ตามชื่อเพลงที่กำลังเล่นหรือที่ผู้ใช้พิมพ์
+   เนื้อเพลงเป็นลิขสิทธิ์ของเจ้าของเพลง แอปนี้ทำไว้ใช้ที่บ้าน ไม่ได้ขาย

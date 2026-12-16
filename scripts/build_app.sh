@@ -44,6 +44,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>LSArchitecturePriority</key><array><string>arm64</string></array>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSAudioCaptureUsageDescription</key><string>WL Karaoke N ต้องรับเสียงที่กำลังออกลำโพง เพื่อให้ AI ตัดเสียงร้องออกแล้วเล่นเฉพาะดนตรี เสียงไม่ถูกบันทึกหรือส่งออกไปที่ใด</string>
+  <key>NSAppleEventsUsageDescription</key><string>WL Karaoke N อ่านเฉพาะชื่อเพลงจากแท็บ YouTube หรือแอปเพลงที่กำลังเล่น เพื่อค้นเนื้อเพลงให้เอง ไม่ได้อ่านหรือเปลี่ยนอย่างอื่น</string>
 </dict>
 </plist>
 PLIST

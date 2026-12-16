@@ -1,6 +1,6 @@
 #!/bin/bash
 # ดึงไลบรารีที่แอปใช้ (ใบอนุญาต MIT ทั้งหมด) ไว้ใน vendor/
-#   ONNX Runtime (ตัวรัน AI แยกเสียง) และ whisper.cpp (AI ฟังเนื้อร้อง)
+#   ONNX Runtime (ตัวรัน AI แยกเสียง)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 V=vendor
@@ -28,24 +28,3 @@ fi
 test -f "$V/onnxruntime/include/onnxruntime_c_api.h"
 ls -la "$V/onnxruntime/lib"
 
-# ---------- whisper.cpp ----------
-WVER=v1.8.3
-if [ ! -f "$V/whisper/lib/libwhisper.a" ]; then
-  rm -rf /tmp/whisper.cpp
-  git clone --depth 1 --branch "$WVER" https://github.com/ggml-org/whisper.cpp /tmp/whisper.cpp
-  cmake -S /tmp/whisper.cpp -B /tmp/whisper.cpp/build -DCMAKE_BUILD_TYPE=Release \
-    -DBUILD_SHARED_LIBS=OFF -DWHISPER_BUILD_EXAMPLES=OFF -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_SERVER=OFF \
-    -DGGML_METAL=ON -DGGML_METAL_EMBED_LIBRARY=ON -DGGML_NATIVE=OFF \
-    -DGGML_BLAS=ON -DGGML_BLAS_VENDOR=Apple -DGGML_ACCELERATE=ON \
-    -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=14.4
-  cmake --build /tmp/whisper.cpp/build --config Release -j "$(sysctl -n hw.ncpu)"
-  rm -rf "$V/whisper" && mkdir -p "$V/whisper/include" "$V/whisper/lib"
-  cp /tmp/whisper.cpp/include/*.h "$V/whisper/include/"
-  cp /tmp/whisper.cpp/ggml/include/*.h "$V/whisper/include/"
-  find /tmp/whisper.cpp/build -name "*.a" -exec cp {} "$V/whisper/lib/" \;
-  cp /tmp/whisper.cpp/LICENSE "$V/whisper/LICENSE"
-fi
-ls -la "$V/whisper/lib"
-for lib in whisper ggml ggml-base ggml-cpu ggml-metal ggml-blas; do
-  test -f "$V/whisper/lib/lib$lib.a" || { echo "ไม่พบ lib$lib.a"; exit 1; }
-done

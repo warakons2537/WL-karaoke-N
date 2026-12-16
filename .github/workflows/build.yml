@@ -36,7 +36,7 @@ jobs:
           path: dist/htdemucs_vocals.onnx
           key: model-${{ hashFiles('scripts/convert_model.py') }}
 
-      - name: Fetch libraries (ONNX Runtime, whisper.cpp)
+      - name: Fetch libraries (ONNX Runtime)
         run: scripts/fetch_deps.sh
 
       - name: Save libraries
@@ -99,32 +99,22 @@ jobs:
           BIN="dist/WL Karaoke N.app/Contents/MacOS/WLKaraokeN"
           "$BIN" --selftest-live "dist/WL Karaoke N.app/Contents/Resources/htdemucs_vocals.onnx" CPU /tmp/t/en.wav 30 | tee /tmp/t/live.txt
 
-      - name: Test lyrics following (whisper tiny, English)
-        run: |
-          curl -fsSL -o /tmp/t/tiny.bin https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.bin
-          BIN="dist/WL Karaoke N.app/Contents/MacOS/WLKaraokeN"
-          "$BIN" --selftest-lyrics /tmp/t/tiny.bin 4 /tmp/t/en.wav tests/lyrics_en.txt | tee /tmp/t/lyrics_en.txt
-
-      - name: Test lyrics following (whisper large-v3-turbo, Thai)
-        continue-on-error: true
-        run: |
-          test -f /tmp/t/th.wav || { echo "no Thai voice on this machine"; exit 0; }
-          curl -fsSL -o /tmp/t/turbo.bin https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin
-          BIN="dist/WL Karaoke N.app/Contents/MacOS/WLKaraokeN"
-          "$BIN" --selftest-lyrics /tmp/t/turbo.bin 14 /tmp/t/th.wav tests/lyrics_th.txt | tee /tmp/t/lyrics_th.txt
-
-      - name: Test lyrics timing in live play (whisper tiny, English)
+      - name: Test lyrics bar following the singing (English)
         run: |
           BIN="dist/WL Karaoke N.app/Contents/MacOS/WLKaraokeN"
-          "$BIN" --selftest-lyricslive /tmp/t/tiny.bin 4 /tmp/t/en_list.txt tests/lyrics_en.txt | tee /tmp/t/lyricslive_en.txt
+          "$BIN" --selftest-lrc /tmp/t/en_list.txt tests/lyrics_en.txt | tee /tmp/t/lrc_en.txt
 
-      - name: Test lyrics timing in live play (whisper large-v3-turbo, Thai)
-        continue-on-error: true
+      - name: Test lyrics bar following the singing (Thai)
         run: |
           test -f /tmp/t/th_list.txt || { echo "no Thai voice on this machine"; exit 0; }
-          test -f /tmp/t/turbo.bin || curl -fsSL -o /tmp/t/turbo.bin https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin
           BIN="dist/WL Karaoke N.app/Contents/MacOS/WLKaraokeN"
-          "$BIN" --selftest-lyricslive /tmp/t/turbo.bin 14 /tmp/t/th_list.txt tests/lyrics_th6.txt | tee /tmp/t/lyricslive_th.txt
+          "$BIN" --selftest-lrc /tmp/t/th_list.txt tests/lyrics_th6.txt | tee /tmp/t/lrc_th.txt
+
+      - name: Test lyrics search (LRCLIB, needs internet)
+        continue-on-error: true
+        run: |
+          BIN="dist/WL Karaoke N.app/Contents/MacOS/WLKaraokeN"
+          "$BIN" --selftest-lrclib "Ed Sheeran - Perfect (Official Music Video) - YouTube" | tee /tmp/t/lrclib.txt
 
       - name: Upload app
         uses: actions/upload-artifact@v4

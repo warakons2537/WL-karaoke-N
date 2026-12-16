@@ -15,7 +15,6 @@ let package = Package(
       cSettings: [
         .unsafeFlags([
           "-I\(vendor)/onnxruntime/include",
-          "-I\(vendor)/whisper/include",
           "-O2",
         ]),
       ]
@@ -28,20 +27,11 @@ let package = Package(
       linkerSettings: [
         .unsafeFlags([
           "-L\(vendor)/onnxruntime/lib",
-          "-L\(vendor)/whisper/lib",
           "-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks",
         ]),
         .linkedLibrary("onnxruntime"),
-        .linkedLibrary("whisper"),
-        .linkedLibrary("ggml"),
-        .linkedLibrary("ggml-base"),
-        .linkedLibrary("ggml-cpu"),
-        .linkedLibrary("ggml-metal"),
-        .linkedLibrary("ggml-blas"),
         .linkedLibrary("c++"),
         .linkedFramework("Accelerate"),
-        .linkedFramework("Metal"),
-        .linkedFramework("MetalKit"),
         .linkedFramework("Foundation"),
         .linkedFramework("CoreAudio"),
         .linkedFramework("AudioToolbox"),

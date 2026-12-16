@@ -63,70 +63,33 @@ struct ContentView: View {
 
       Divider()
 
-      // เนื้อเพลง
+      // เนื้อเพลง (ค้นจาก LRCLIB ให้เอง)
       HStack {
         Text("เนื้อเพลง").font(.headline)
         Spacer()
-        if e.lyricsMode == .paste { Button("เปิดไฟล์ .txt / .lrc") { e.openLyricsFile() } }
         Button("เริ่มเนื้อเพลงใหม่") { e.restartLyrics() }
         Button("หน้าต่างเนื้อเพลง") { openWindow(id: "lyrics") }
       }
-      Picker("", selection: $e.lyricsMode) {
-        Text("AI ฟังแล้วเขียนเนื้อเอง").tag(LyricsMode.auto)
-        Text("วางเนื้อเพลงเอง").tag(LyricsMode.paste)
-        Text("ไม่แสดงเนื้อ").tag(LyricsMode.off)
-      }
-      .pickerStyle(.segmented).labelsHidden().frame(width: 460)
-      if e.lyricsMode == .auto {
-        HStack(spacing: 10) {
-          Text("ภาษาของเพลง")
-          Picker("", selection: $e.lyricsLang) {
-            Text("ไทย").tag("th"); Text("อังกฤษ").tag("en")
+      HStack {
+        TextField("ชื่อเพลง (แอปอ่านจากแท็บ YouTube หรือแอปเพลงให้เอง)", text: $e.songQuery)
+          .onSubmit { e.searchLyrics() }
+        Button("ค้นหา") { e.searchLyrics() }
+        if e.hits.count > 1 {
+          Menu("เลือกเพลงอื่น") {
+            ForEach(e.hits.prefix(12)) { h in Button(h.label) { e.choose(h) } }
           }
-          .pickerStyle(.segmented).labelsHidden().frame(width: 160)
+          .fixedSize()
         }
       }
-      if e.lyricsMode != .off {
-        whisperRow
-        LyricsBox(compact: true).frame(height: 110)
-      }
-      if e.lyricsMode == .off {
-        Text("ไม่ใช้ AI ฟังเนื้อร้อง ดนตรีจึงไม่ต้องช้าลงเพิ่ม (เลือกก่อนกดเริ่มจะได้ผลทันที)")
-          .font(.caption).foregroundStyle(.secondary)
-        Spacer()
-      } else if e.lyricsMode == .auto {
-        Text("AI จะฟังเสียงร้องแล้วเขียนเนื้อขึ้นมาเอง (บางคำอาจผิด) ดนตรีจะช้าลงอีกประมาณ \(String(format: "%.1f", Engine.LYRIC_DELAY_AUTO)) วินาที เพื่อให้เนื้อขึ้นก่อนร้อง")
-          .font(.caption).foregroundStyle(.secondary)
-        Spacer()
-      } else {
-        Text("วางเนื้อเพลงด้านล่าง (บรรทัดละท่อน) แถบสีจะวิ่งตามเสียงร้องที่ AI ได้ยิน")
-          .font(.caption).foregroundStyle(.secondary)
-        TextEditor(text: $e.lyricsText)
-          .font(.body)
-          .border(Color.secondary.opacity(0.3))
-      }
+      Text(e.lyricsStatus).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+      LyricsBox(compact: true).frame(height: 110)
+      Text("เนื้อเพลงจาก LRCLIB (lrclib.net) แถบสีเลื่อนตามเสียงร้องที่แอปตัดออกมา")
+        .font(.caption2).foregroundStyle(.secondary)
+      Spacer()
     }
     .padding(18)
     // กดเริ่มแล้วเปิดหน้าต่างเนื้อเพลงให้เอง (ไม่ต้องกดเพิ่ม)
-    .onChange(of: e.running) { _, on in if on && e.lyricsMode != .off { openWindow(id: "lyrics") } }
-  }
-
-  @ViewBuilder private var whisperRow: some View {
-    switch e.whisperState {
-    case .missing:
-      HStack {
-        Text("ต้องโหลด AI ฟังเนื้อร้องก่อน (ครั้งเดียว ประมาณ \(Whisper.modelMB) MB)").font(.caption)
-        Button("ดาวน์โหลด") { e.downloadWhisper() }
-      }
-    case .downloading(let p):
-      HStack { Text("กำลังดาวน์โหลด AI ฟังเนื้อร้อง").font(.caption); ProgressView(value: p).frame(width: 200) }
-    case .loading:
-      Text("กำลังเปิด AI ฟังเนื้อร้อง…").font(.caption)
-    case .ready:
-      Text(e.heardStatus.isEmpty ? "AI ฟังเนื้อร้องพร้อม" : e.heardStatus).font(.caption).foregroundStyle(.secondary)
-    case .failed(let m):
-      HStack { Text(m).font(.caption).foregroundStyle(.red); Button("ลองใหม่") { e.downloadWhisper() } }
-    }
+    .onChange(of: e.running) { _, on in if on { openWindow(id: "lyrics") } }
   }
 }
 
