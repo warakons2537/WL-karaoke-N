@@ -12,11 +12,14 @@ if [ ! -f "$V/onnxruntime/include/onnxruntime_c_api.h" ]; then
     url="https://github.com/microsoft/onnxruntime/releases/download/v$ver/onnxruntime-osx-arm64-$ver.tgz"
     echo "ดาวน์โหลด ONNX Runtime $ver"
     if curl -fsSL "$url" -o /tmp/ort.tgz; then
-      rm -rf /tmp/ort && mkdir -p /tmp/ort && tar -xzf /tmp/ort.tgz -C /tmp/ort --strip-components 1
-      rm -rf "$V/onnxruntime" && mkdir -p "$V/onnxruntime"
-      cp -R /tmp/ort/include "$V/onnxruntime/include"
-      cp -R /tmp/ort/lib "$V/onnxruntime/lib"
-      cp /tmp/ort/LICENSE "$V/onnxruntime/LICENSE" 2>/dev/null || true
+      rm -rf /tmp/ortx && mkdir -p /tmp/ortx && tar -xzf /tmp/ort.tgz -C /tmp/ortx
+      find /tmp/ortx -maxdepth 3 | head -40
+      H=$(find /tmp/ortx -name onnxruntime_c_api.h | head -1)
+      [ -n "$H" ] || continue
+      rm -rf "$V/onnxruntime" && mkdir -p "$V/onnxruntime/include" "$V/onnxruntime/lib"
+      cp -R "$(dirname "$H")"/. "$V/onnxruntime/include/"
+      find /tmp/ortx -name "libonnxruntime*.dylib" -exec cp -a {} "$V/onnxruntime/lib/" \;
+      L=$(find /tmp/ortx -name LICENSE | head -1); [ -n "$L" ] && cp "$L" "$V/onnxruntime/LICENSE"
       echo "$ver" > "$V/onnxruntime/VERSION"
       break
     fi
