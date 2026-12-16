@@ -112,7 +112,7 @@ final class LivePipeline {
     let worst = max(pass, recent.max() ?? pass)
     let c2 = 2 * worst + rest, c1 = worst + rest
     func plan(_ c: Double) -> (h: Double, lag: Double) {
-      let h = min(LivePipeline.HMAX, max(1.0, c * 1.35))
+      let h = min(LivePipeline.HMAX, max(1.0, c * 1.2))
       let margin = max(0.6, 0.35 * c)
       return (h, Double(LivePipeline.M + LivePipeline.X) / Double(DSP.SR) + h + c + margin)
     }
