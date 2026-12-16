@@ -214,9 +214,8 @@ final class AutoTranscript {
   private(set) var tentative: [TChar] = []    // ท้ายช่วงที่ฟังล่าสุด (อาจเปลี่ยนได้ในการฟังครั้งถัดไป)
   private var cache: [AutoLine] = []
   private var dirty = true
-  static let STABLE = Int(1.0 * Double(DSP.SR))
 
-  func reset() { committed = []; tentative = []; dirty = true }
+  func reset() { committed = []; tentative = []; prev = []; dirty = true }
   var isEmpty: Bool { committed.isEmpty && tentative.isEmpty }
 
   /// คำใบ้ให้ AI: เนื้อที่เขียนไปล่าสุด
@@ -225,27 +224,69 @@ final class AutoTranscript {
     return String(s).trimmingCharacters(in: .whitespaces)
   }
 
-  /// text = สิ่งที่ได้ยินในช่วงเสียงที่จบที่ end (กรองช่วงไม่มีเสียงร้องออกแล้ว)
-  func feed(_ text: [TChar], end: Int) {
-    let lastT = committed.last?.t ?? Int.min / 2
-    var from = text.count
-    // หาว่าท้ายเนื้อที่เขียนแล้วตรงกับตรงไหนของการฟังครั้งนี้ แล้วเอาเฉพาะส่วนที่ต่อจากนั้น
+  private var prev: [TChar] = []              // สิ่งที่ได้ยินต่อจากส่วนที่แน่นอนแล้ว ในการฟังครั้งก่อน
+
+  static func isMark(_ s: Unicode.Scalar) -> Bool { (0x0E47...0x0E4E).contains(s.value) }   // วรรณยุกต์ ไม้ไต่คู้ การันต์
+
+  /// ตำแหน่งถัดจากตัวที่ i รวมวรรณยุกต์ที่ตามมา
+  private static func after(_ x: [TChar], _ i: Int) -> Int {
+    var j = i + 1
+    while j < x.count, isMark(x[j].s) { j += 1 }
+    return j
+  }
+
+  /// ตัดส่วนที่เขียนไปแล้วออกจากการฟังครั้งนี้
+  private func afterCommitted(_ text: [TChar]) -> [TChar] {
+    guard let lastT = committed.last?.t else { return text }
+    let SR = Double(DSP.SR)
+    let h = text.filter { $0.t > lastT - Int(0.8 * SR) }
+    let hk = h.indices.filter { LyricKey.key(h[$0].s) != nil }
     let tail = Array(committed.indices.filter { LyricKey.key(committed[$0].s) != nil }.suffix(30))
-    let keyed = text.indices.filter { LyricKey.key(text[$0].s) != nil }
-    var matched = false
-    if tail.count >= 6 && keyed.count >= 6 {
-      let pairs = LyricAligner.localAlign(keyed.map { LyricKey.key(text[$0].s)! }, tail.map { LyricKey.key(committed[$0].s)! })
-      if pairs.count >= 5, let lp = pairs.last, lp.1 >= tail.count - 3 { from = keyed[lp.0] + 1; matched = true }
+    // 1) เทียบแบบยอมให้ต่างกันบ้าง
+    if tail.count >= 6 && hk.count >= 6 {
+      let pairs = LyricAligner.localAlign(hk.map { LyricKey.key(h[$0].s)! }, tail.map { LyricKey.key(committed[$0].s)! })
+      if pairs.count >= 5, let lp = pairs.last, lp.1 >= tail.count - 3 { return Array(h[AutoTranscript.after(h, hk[lp.0])...]) }
     }
-    if !matched { from = text.firstIndex { $0.t > lastT + Int(0.12 * Double(DSP.SR)) } ?? text.count }
-    let minT = matched ? lastT - Int(0.3 * Double(DSP.SR)) : lastT
-    let fresh = text[from...].filter { $0.t >= minT }
-    let cut = end - AutoTranscript.STABLE
-    var add = fresh.filter { $0.t < cut }
-    // ไม่เริ่มบรรทัดด้วยช่องว่าง
+    // 2) ต้นของครั้งนี้ซ้ำกับท้ายของที่เขียนไปแล้ว
+    let ck = tail.map { LyricKey.key(committed[$0].s)! }
+    let hkeys = hk.map { LyricKey.key(h[$0].s)! }
+    var k = min(20, ck.count, hkeys.count)
+    while k >= 2 {
+      if Array(ck.suffix(k)) == Array(hkeys.prefix(k)) { return Array(h[AutoTranscript.after(h, hk[k - 1])...]) }
+      k -= 1
+    }
+    // 3) ใช้เวลา
+    return h.filter { $0.t > lastT + Int(0.05 * SR) }
+  }
+
+  /// ส่วนต้นที่การฟังสองครั้งติดกันได้ยินตรงกัน (นับเป็นจำนวนตัวของ b)
+  private static func agree(_ a: [TChar], _ b: [TChar]) -> Int {
+    var i = 0, j = 0, upto = 0
+    while true {
+      while i < a.count, LyricKey.key(a[i].s) == nil { i += 1 }
+      while j < b.count, LyricKey.key(b[j].s) == nil { j += 1 }
+      if i >= a.count || j >= b.count || LyricKey.key(a[i].s) != LyricKey.key(b[j].s) { break }
+      upto = after(b, j); i += 1; j += 1
+    }
+    return upto
+  }
+
+  /// text = สิ่งที่ได้ยินในช่วงเสียงที่จบที่ end (กรองช่วงไม่มีเสียงร้องออกแล้ว)
+  /// เขียนลงแน่นอนเมื่อฟังสองครั้งติดกันได้ยินตรงกัน หรือเมื่อเสียงช่วงนั้นจะหลุดจากช่วงที่ AI ฟัง
+  func feed(_ text: [TChar], end: Int) {
+    let h = afterCommitted(text)
+    let n = AutoTranscript.agree(prev, h)
+    var add = Array(h[..<n])
+    var rest = Array(h[n...])
+    let old = end - Int(3.5 * Double(DSP.SR))
+    if let lastOld = rest.lastIndex(where: { $0.t < old }) {
+      let cut = AutoTranscript.after(rest, lastOld)
+      add += rest[..<cut]; rest = Array(rest[cut...])
+    }
     while committed.isEmpty, let f = add.first, LyricKey.key(f.s) == nil { add.removeFirst() }
     committed.append(contentsOf: add)
-    tentative = fresh.filter { $0.t >= cut }
+    tentative = rest
+    prev = rest
     if committed.count > 6000 { committed.removeFirst(committed.count - 6000) }
     dirty = true
   }

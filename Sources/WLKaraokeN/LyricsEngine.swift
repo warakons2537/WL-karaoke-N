@@ -42,7 +42,7 @@ final class LyricsEngine {
 
   // ---------- การฟังหนึ่งครั้ง ----------
   struct Job { let mono: [Float]; let start: Int; let end: Int; let lang: String; let prompt: String; let mode: LyricsMode; let gen: Int }
-  struct Result { let job: Job; let lang: String; let kept: [HeardChar]; let keptText: [TChar] }
+  struct Result { let job: Job; let lang: String; let kept: [HeardChar]; let keptText: [TChar]; let raw: [TChar] }
 
   /// เตรียมเสียงร้องช่วงล่าสุดที่จบที่ end ; nil = ยังไม่ต้องฟัง
   func makeJob(vocal: AudioStore, end: Int) -> Job? {
@@ -74,8 +74,7 @@ final class LyricsEngine {
     // ใช้เฉพาะตัวที่อยู่ในช่วงที่มีเสียงร้องจริง (กัน AI เดาเนื้อจากคำใบ้หรือจากดนตรี)
     let thr = threshold(vad: vad, around: job.end)
     let kept = h.chars.filter { isVoiced(vad: vad, t: $0.t, thr: thr) }
-    let keptText = h.text.filter { isVoiced(vad: vad, t: $0.t, thr: thr) }
-    return Result(job: job, lang: h.lang, kept: kept, keptText: keptText)
+    return Result(job: job, lang: h.lang, kept: kept, keptText: voicedText(h.text, vad: vad, thr: thr), raw: h.text)
   }
 
   func apply(_ r: Result) {
@@ -111,6 +110,23 @@ final class LyricsEngine {
     let li = d.line(containing: cursor)
     let a = max(0, li), b = min(d.lines.count, li + 2)
     return d.lines[a..<b].map { $0.text }.joined(separator: " ")
+  }
+
+  /// เก็บข้อความเป็นก้อน (คั่นด้วยช่องว่าง): เก็บทั้งก้อนถ้ามีบางตัวอยู่ในช่วงที่มีเสียงร้อง
+  /// (เวลาของแต่ละตัวที่ AI บอกคลาดได้ ถ้ากรองทีละตัวคำจะแหว่ง) และให้เวลาเรียงไปข้างหน้าเสมอ
+  static func voicedText(_ text: [TChar], vad: AudioStore, thr: Float) -> [TChar] {
+    var out: [TChar] = []
+    var chunk: [TChar] = []
+    var any = false
+    func flush() { if any { out += chunk }; chunk = []; any = false }
+    for c in text {
+      if c.s.properties.isWhitespace { flush(); if !out.isEmpty { out.append(c) }; continue }
+      chunk.append(c)
+      if !any, LyricKey.key(c.s) != nil, isVoiced(vad: vad, t: c.t, thr: thr) { any = true }
+    }
+    flush()
+    var last = Int.min
+    return out.map { c in last = max(last, c.t); return TChar(s: c.s, t: last, p: c.p) }
   }
 
   // ---------- ช่วงที่มีเสียงร้อง ----------

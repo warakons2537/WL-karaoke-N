@@ -270,6 +270,10 @@ enum SelfTest {
             let t0 = Date()
             let r = LyricsEngine.run(job, vad: vad, whisper: w)
             realSlow = max(realSlow, Date().timeIntervalSince(t0))
+            if mode == .auto && extra > 0, let r {
+              func str(_ x: [TChar]) -> String { var v = String.UnicodeScalarView(); v.append(contentsOf: x.map { $0.s }); return String(v) }
+              print(String(format: "  run at %.1fs heard: ", Double(job.end) / Double(SR)) + str(r.raw) + "  | kept: " + str(r.keptText))
+            }
             runs += 1
             pending = (r, t + Int(took * Double(SR)))
             nextRun = t + Int(max(1.0, took * 1.5) * Double(SR))
