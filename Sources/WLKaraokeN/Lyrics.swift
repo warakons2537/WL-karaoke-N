@@ -126,6 +126,7 @@ final class LyricsFollower {
   private(set) var locked = false
   private var lastSearch = -100.0
   private var songStart = 0.0           // เวลาในแอปที่เริ่มเพลงนี้ (ตัดจุดเริ่มร้องของเพลงก่อนหน้าทิ้ง)
+  private var useFirst = true           // ยังไม่ได้ใช้ "เสียงร้องแรกของเพลง = บรรทัดแรก"
 
   static let HOP = LivePipeline.VAD_HOP
   static let FPS = Double(DSP.SR) / Double(LivePipeline.VAD_HOP)
@@ -136,18 +137,22 @@ final class LyricsFollower {
   /// เริ่มนับใหม่ทั้งหมด (กดเริ่มตัดเสียงใหม่)
   func reset() {
     onsets = []; scanned = 0; lastVoiced = -100000; thrAt = -1000
-    offset = 0; locked = false; lastSearch = -100; songStart = 0
+    offset = 0; locked = false; lastSearch = -100; songStart = 0; useFirst = true
   }
   /// เพลงใหม่เริ่มที่เวลาในแอป t (เดาไว้ก่อนว่าเพลงเริ่มตรงนี้ จนกว่าจะจับจังหวะได้)
   func songChanged(at t: Double) {
     songStart = t
     onsets.removeAll { $0.t < t }
-    offset = t; locked = false; lastSearch = -100
+    offset = t; locked = false; lastSearch = -100; useFirst = true
   }
   /// เปลี่ยนเนื้อเพลง (เพลงเดิม): จับจังหวะใหม่แต่เก็บจุดเริ่มร้องไว้
-  func setDoc(_ d: LrcDoc?) { doc = d; locked = false; lastSearch = -100 }
-  /// เริ่มจับจังหวะใหม่ ณ เวลาในแอป t
-  func resync(at t: Double) { songChanged(at: t) }
+  func setDoc(_ d: LrcDoc?) { doc = d; locked = false; lastSearch = -100; useFirst = true }
+  /// เริ่มจับจังหวะใหม่ ณ เวลาในแอป t (กลางเพลง: ใช้เฉพาะเสียงร้องหลังจากนี้ ไม่ถือว่าเพลงเริ่มใหม่)
+  func resync(at t: Double) {
+    songStart = t
+    onsets.removeAll { $0.t < t }
+    locked = false; lastSearch = -100; useFirst = false
+  }
 
   // ---------- หาจุดเริ่มร้อง ----------
   private func voiced(_ vad: AudioStore, _ f: Int) -> Bool {
@@ -193,18 +198,19 @@ final class LyricsFollower {
     if lo > 0, x - a[lo - 1] < abs(best) { best = a[lo - 1] - x }
     return best
   }
-  /// คะแนนของระยะเลื่อน o: จุดเริ่มร้องที่ตรงกับต้นบรรทัด (ใกล้กว่า 0.35 วินาที) ได้คะแนน
-  /// ต้นบรรทัดที่ควรร้องแล้วแต่ไม่มีจุดเริ่มร้องใกล้ ๆ ถูกหักเล็กน้อย
-  static func score(_ o: Double, onsets w: [Double], starts: [Double], now: Double) -> (s: Double, n: Int, refined: Double) {
+  static let MATCH = 0.45               // เวลาใน LRC คลาดจากเสียงร้องจริงได้ประมาณนี้
+  /// คะแนนของระยะเลื่อน o: จุดเริ่มร้องที่ตรงกับต้นบรรทัด (ใกล้กว่า MATCH) ได้คะแนน
+  /// จุดเริ่มร้องที่ไม่ตรงบรรทัดไหน และต้นบรรทัดที่ควรร้องแล้วแต่ไม่มีเสียงร้อง (ตั้งแต่ from) ถูกหักเล็กน้อย
+  static func score(_ o: Double, onsets w: [Double], starts: [Double], now: Double, from: Double) -> (s: Double, n: Int, refined: Double) {
     var s = 0.0, n = 0, sum = 0.0
     for x in w {
       let d = nearest(starts, x - o)
-      if abs(d) < 0.35 { s += 1 - abs(d) / 0.35; n += 1; sum += d }
+      if abs(d) < MATCH { s += 1 - abs(d) / MATCH; n += 1; sum += d } else { s -= 0.15 }
     }
-    if let first = w.first {
+    if !w.isEmpty {
       for T in starts {
         let c = o + T
-        if c < first - 0.3 || c > now - 0.5 { continue }
+        if c < from + 0.3 || c > now - 0.5 { continue }
         if abs(nearest(w, c)) > 0.6 { s -= 0.15 }
       }
     }
@@ -213,22 +219,28 @@ final class LyricsFollower {
 
   private func search(now: Double) {
     guard let doc, doc.synced else { return }
-    let w = onsets.filter { $0.t > now - LyricsFollower.WINDOW && $0.t >= songStart }.map { $0.t }
+    let from = max(songStart, now - LyricsFollower.WINDOW)
+    let w = onsets.filter { $0.t > from && $0.t >= songStart }.map { $0.t }
+    // เสียงร้องแรกของเพลงมักเป็นบรรทัดแรก: ใช้ไปก่อนจนกว่าจะเทียบได้หลายบรรทัด
+    if useFirst, !locked, let f = w.first, let T0 = doc.lines.first?.t {
+      useFirst = false
+      if abs(f - T0 - songStart) <= 8 { offset = f - T0 }
+    }
     if w.count < 3 { return }
     let starts = doc.lines.map { $0.t }
     var cands: [(o: Double, s: Double, n: Int)] = []
     for x in w.suffix(24) {
       for T in starts {
         let o = x - T
-        let r = LyricsFollower.score(o, onsets: w, starts: starts, now: now)
+        let r = LyricsFollower.score(o, onsets: w, starts: starts, now: now, from: from)
         if r.n >= 3 { cands.append((r.refined, r.s, r.n)) }
       }
     }
-    guard let best = cands.max(by: { $0.s < $1.s }), best.s >= 2.2 else { return }
+    guard let best = cands.max(by: { $0.s < $1.s }), best.s >= 1.8 else { return }
     // คะแนนใกล้กัน: เลือกที่ใกล้ระยะเลื่อนเดิม (เพลงมักเล่นต่อเนื่อง ไม่กระโดด)
     let close = cands.filter { $0.s >= best.s - 0.3 }
     guard let pick = close.min(by: { abs($0.o - offset) < abs($1.o - offset) }) else { return }
-    let cur = LyricsFollower.score(offset, onsets: w, starts: starts, now: now)
+    let cur = LyricsFollower.score(offset, onsets: w, starts: starts, now: now, from: from)
     // ยังแยกไม่ออกว่าตรงกับท่อนไหน (เช่น ท่อนซ้ำ): รอฟังเพิ่ม
     let rival = cands.filter { abs($0.o - pick.o) > 1.0 }.map { $0.s }.max() ?? 0
     if abs(pick.o - offset) >= 0.5 && pick.s - rival < 0.5 { return }
