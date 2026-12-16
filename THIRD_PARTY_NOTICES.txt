@@ -1,0 +1,38 @@
+ซอฟต์แวร์และโมเดลของผู้อื่นที่ใช้ในแอป WL Karaoke N (ทั้งหมดใช้ใบอนุญาต MIT ซึ่งอนุญาตให้ใช้เชิงพาณิชย์ได้)
+
+1) ONNX Runtime (Contents/Frameworks/libonnxruntime) ใช้รัน AI แยกเสียง
+   https://github.com/microsoft/onnxruntime
+   MIT License, Copyright (c) Microsoft Corporation
+
+   Permission is hereby granted, free of charge, to any person obtaining a copy
+   of this software and associated documentation files (the "Software"), to deal
+   in the Software without restriction, including without limitation the rights
+   to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+   copies of the Software, and to permit persons to whom the Software is
+   furnished to do so, subject to the following conditions:
+
+   The above copyright notice and this permission notice shall be included in all
+   copies or substantial portions of the Software.
+
+   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+   IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+   FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+   AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+   LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+   OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+   SOFTWARE.
+
+2) whisper.cpp และ ggml (รวมอยู่ในตัวโปรแกรม) ใช้รัน AI ฟังเนื้อร้อง
+   https://github.com/ggml-org/whisper.cpp
+   MIT License, Copyright (c) 2023-2024 The ggml authors
+   (ข้อความอนุญาตเหมือนข้อ 1 ทุกประการ)
+
+3) โมเดล AI HTDemucs (รุ่นที่ฝึกเฉพาะเสียงร้อง) แปลงเป็นตัวเลขแบบ fp32 แล้ว (Contents/Resources/htdemucs_vocals.onnx)
+   Demucs โดย Meta AI Research, MIT License  https://github.com/facebookresearch/demucs
+   ไฟล์ ONNX ต้นทาง (MIT): https://huggingface.co/monteslu/htdemucs-ft-webgpu
+
+4) โมเดล AI Whisper large-v3-turbo (ดาวน์โหลดเมื่อผู้ใช้กดปุ่ม ไม่ได้อยู่ในแอป)
+   โมเดลโดย OpenAI, MIT License  https://github.com/openai/whisper
+   ไฟล์แบบ ggml: https://huggingface.co/ggerganov/whisper.cpp
+
+เนื้อเพลง: แอปไม่มีและไม่ค้นเนื้อเพลงให้ ผู้ใช้วางหรือเปิดไฟล์เนื้อเพลงเอง เนื้อเพลงเป็นลิขสิทธิ์ของเจ้าของเพลง

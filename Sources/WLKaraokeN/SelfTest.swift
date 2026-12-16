@@ -1,0 +1,196 @@
+// SelfTest.swift — ทดสอบส่วนที่ทดสอบได้โดยไม่ต้องมีเสียงจริงจากลำโพง (รันบนเครื่อง Mac ของ GitHub)
+import AVFoundation
+import Foundation
+
+enum SelfTest {
+  static func run(_ a: [String]) -> Int32 {
+    do {
+      switch a[1] {
+      case "--selftest-sep": return try sep(model: a[2], cache: a[3])
+      case "--selftest-quality": return try quality(model: a[2], mode: a[3], voice: a[4])
+      case "--selftest-live": return try live(model: a[2], mode: a[3], voice: a[4], seconds: Double(a[5]) ?? 25)
+      case "--selftest-lyrics": return try lyrics(model: a[2], aheads: Int32(a[3]) ?? 4, voice: a[4], text: a[5])
+      default: print("unknown test"); return 2
+      }
+    } catch { print("ERROR: \(error)"); return 1 }
+  }
+
+  static func mode(_ s: String) -> Separator.Mode { Separator.Mode.allCases.first { $0.label == s } ?? .cpu }
+
+  /// โหลด AI แต่ละแบบ ตรวจ NaN และจับเวลา
+  static func sep(model: String, cache: String) throws -> Int32 {
+    let mix = Separator.testMix()
+    var ok = 0
+    for m in Separator.Mode.allCases {
+      let t0 = Date()
+      do {
+        let s = try Separator(modelPath: model, mode: m, cacheDir: m == .cpu ? nil : cache)
+        let load = Date().timeIntervalSince(t0)
+        let t1 = Date(); _ = try s.separate(mix: mix, tta: false); let first = Date().timeIntervalSince(t1)
+        var p1: [Double] = [], p2: [Double] = []
+        for _ in 0..<2 { let t = Date(); _ = try s.separate(mix: mix, tta: false); p1.append(Date().timeIntervalSince(t)) }
+        for _ in 0..<2 { let t = Date(); _ = try s.separate(mix: mix, tta: true); p2.append(Date().timeIntervalSince(t)) }
+        print(String(format: "RESULT sep %@: load %.1fs first %.2fs 1pass %.2fs 2pass %.2fs (window 7.8s)", m.label, load, first, p1.min()!, p2.min()!))
+        ok += 1
+      } catch { print("RESULT sep \(m.label): FAIL \(error)") }
+    }
+    return ok > 0 ? 0 : 1
+  }
+
+  // ---------- เสียงทดสอบ ----------
+  static func loadMono(_ path: String) throws -> [Float] {
+    let f = try AVAudioFile(forReading: URL(fileURLWithPath: path))
+    let inF = f.processingFormat
+    let buf = AVAudioPCMBuffer(pcmFormat: inF, frameCapacity: AVAudioFrameCount(f.length))!
+    try f.read(into: buf)
+    let n = Int(buf.frameLength), ch = Int(inF.channelCount)
+    var mono = [Float](repeating: 0, count: n)
+    for c in 0..<ch { let d = buf.floatChannelData![c]; for i in 0..<n { mono[i] += d[i] / Float(ch) } }
+    if abs(inF.sampleRate - Double(DSP.SR)) < 1 { return mono }
+    let src = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: inF.sampleRate, channels: 1, interleaved: false)!
+    let dst = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: Double(DSP.SR), channels: 1, interleaved: false)!
+    let conv = AVAudioConverter(from: src, to: dst)!
+    let ib = AVAudioPCMBuffer(pcmFormat: src, frameCapacity: AVAudioFrameCount(n))!
+    ib.frameLength = AVAudioFrameCount(n)
+    for i in 0..<n { ib.floatChannelData![0][i] = mono[i] }
+    let ob = AVAudioPCMBuffer(pcmFormat: dst, frameCapacity: AVAudioFrameCount(Double(n) * Double(DSP.SR) / inF.sampleRate + 64))!
+    var given = false; var err: NSError?
+    conv.convert(to: ob, error: &err) { _, st in if given { st.pointee = .endOfStream; return nil }; given = true; st.pointee = .haveData; return ib }
+    return Array(UnsafeBufferPointer(start: ob.floatChannelData![0], count: Int(ob.frameLength)))
+  }
+
+  /// ดนตรีสังเคราะห์ (คอร์ด เบส กลอง) ยาว n ตัวอย่าง แบบสเตอริโอ planar
+  static func music(_ n: Int) -> [Float] {
+    var m = [Float](repeating: 0, count: 2 * n)
+    let chords: [[Double]] = [[261.6, 329.6, 392.0], [220.0, 261.6, 329.6], [174.6, 220.0, 261.6], [196.0, 246.9, 293.7]]
+    var seed: UInt32 = 7
+    func rnd() -> Float { seed = seed &* 1103515245 &+ 12345; return Float(seed) / 4294967296 - 0.5 }
+    let beat = Int(0.5 * Double(DSP.SR))
+    for i in 0..<n {
+      let t = Double(i) / Double(DSP.SR)
+      let bar = (i / (4 * beat)) % 4, inBeat = i % beat
+      let tb = Double(inBeat) / Double(DSP.SR)
+      var l = 0.0, r = 0.0
+      for (k, f) in chords[bar].enumerated() {
+        let env = exp(-3 * tb) * 0.08
+        let v = env * (sin(2 * .pi * f * t) + 0.4 * sin(4 * .pi * f * t) + 0.2 * sin(6 * .pi * f * t))
+        l += v * (k == 0 ? 1 : 0.6); r += v * (k == 2 ? 1 : 0.6)
+      }
+      let bass = 0.15 * sin(2 * .pi * chords[bar][0] / 2 * t) * exp(-2 * tb)
+      let kick = (i / beat) % 2 == 0 ? 0.4 * sin(2 * .pi * (50 + 80 * exp(-30 * tb)) * tb) * exp(-12 * tb) : 0
+      let hat = Double(rnd()) * 0.08 * exp(-60 * Double((i % (beat / 2))) / Double(DSP.SR))
+      l += bass + kick + hat; r += bass + kick + hat * 0.8
+      m[i] = Float(l); m[n + i] = Float(r)
+    }
+    return m
+  }
+
+  static func db(_ x: Double) -> Double { 10 * log10(max(x, 1e-12)) }
+
+  /// เสียงร้องเหลือในดนตรีเท่าไร (ยิ่งติดลบมากยิ่งดี)
+  static func quality(model: String, mode m: String, voice: String) throws -> Int32 {
+    let SEG = DSP.SEG
+    var v = try loadMono(voice)
+    if v.count < SEG { v += [Float](repeating: 0, count: SEG - v.count) }
+    let peak = v.map { abs($0) }.max() ?? 1
+    let mus = music(SEG)
+    var mix = [Float](repeating: 0, count: 2 * SEG)
+    for i in 0..<SEG { let s = 0.5 * v[i] / max(peak, 1e-6); mix[i] = mus[i] + s; mix[SEG + i] = mus[SEG + i] + s }
+    let sep = try Separator(modelPath: model, mode: mode(m), cacheDir: NSTemporaryDirectory())
+    for tta in [false, true] {
+      for clean in [false, true] {
+        let r = try sep.separate(mix: mix, tta: tta, clean: clean)
+        var eVoice = 0.0, eLeft = 0.0, eMus = 0.0
+        // วัดเฉพาะช่วงกลาง (ขอบช่วงไม่ได้ใช้จริง)
+        for i in (SEG / 8)..<(SEG * 7 / 8) {
+          for c in 0..<2 {
+            let k = c * SEG + i
+            let voice = Double(mix[k] - mus[k])
+            let err = Double(r.accomp[k] - mus[k])
+            eVoice += voice * voice; eLeft += err * err; eMus += Double(mus[k] * mus[k])
+          }
+        }
+        print(String(format: "RESULT quality tta=%d clean=%d: difference from pure music %.1f dB below the voice, %.1f dB below the music, pass %.2fs",
+                     tta ? 1 : 0, clean ? 1 : 0, db(eVoice) - db(eLeft), db(eMus) - db(eLeft), r.passTime))
+      }
+    }
+    return 0
+  }
+
+  /// จำลองการตัดเสียงสด: ป้อนเสียงตามเวลาจริง ดูว่าผลออกต่อเนื่องและช้าเท่าไร
+  static func live(model: String, mode m: String, voice: String, seconds: Double) throws -> Int32 {
+    let v = try loadMono(voice)
+    let total = Int(seconds * Double(DSP.SR))
+    let mus = music(total)
+    let peak = v.map { abs($0) }.max() ?? 1
+    let cap = AudioStore(channels: 2, seconds: 40)
+    let sep = try Separator(modelPath: model, mode: mode(m), cacheDir: NSTemporaryDirectory())
+    let pipe = LivePipeline(capture: cap, separator: sep)
+    pipe.start()
+    let chunk = 441
+    var buf = [Float](repeating: 0, count: 2 * chunk)
+    let t0 = Date()
+    var fed = 0
+    var maxLag = 0.0, lags: [Double] = []
+    while fed < total {
+      let due = Int(Date().timeIntervalSince(t0) * Double(DSP.SR))
+      while fed + chunk <= min(due, total) {
+        for j in 0..<chunk {
+          let i = fed + j, s = 0.5 * v[i % v.count] / max(peak, 1e-6)
+          buf[j] = mus[i] + s; buf[chunk + j] = mus[total + i] + s
+        }
+        buf.withUnsafeBufferPointer { cap.append(planar: $0.baseAddress!, n: chunk) }
+        fed += chunk
+      }
+      if pipe.out.end > 0 {
+        let lag = Double(cap.end - pipe.out.end) / Double(DSP.SR)
+        maxLag = max(maxLag, lag); lags.append(lag)
+      }
+      Thread.sleep(forTimeInterval: 0.005)
+    }
+    pipe.stopAndWait()
+    let produced = Double(pipe.out.end) / Double(DSP.SR)
+    print(String(format: "RESULT live %@: %d windows, output up to %.1fs of %.1fs, 2pass=%d, hop %.2fs, cost %.2fs, planned delay %.1fs, max output gap %.1fs, error=%@",
+                 m, pipe.windows, produced, seconds, pipe.tta ? 1 : 0, pipe.hopSec, pipe.costSec, pipe.targetLag, maxLag, pipe.lastError ?? "none"))
+    if pipe.windows < 3 || pipe.lastError != nil { return 1 }
+    // ผลต้องต่อเนื่อง ไม่ขาดช่วง
+    if maxLag > pipe.targetLag + 1.5 { print("FAIL: output fell behind"); return 1 }
+    return 0
+  }
+
+  /// AI ฟังเนื้อร้องจากเสียงพูด แล้วเทียบกับเนื้อเพลงที่ให้ไว้
+  static func lyrics(model: String, aheads: Int32, voice: String, text: String) throws -> Int32 {
+    let lyr = try String(contentsOfFile: text, encoding: .utf8)
+    let v = try loadMono(voice)
+    guard let w = Whisper(path: model, aheads: aheads, gpu: true) else { print("FAIL: whisper open"); return 1 }
+    let doc = LyricsDoc(text: lyr)
+    let al = LyricAligner(doc: doc)
+    let win = LyricsEngine.WIN, hop = Int(1.5 * Double(DSP.SR))
+    var end = min(v.count, 2 * DSP.SR)
+    var heardAll = 0, runs = 0, slow = 0.0
+    while true {
+      let start = max(0, end - win)
+      let t0 = Date()
+      let li = doc.line(containing: al.cursor)
+      let prompt = doc.lines[li..<min(doc.lines.count, li + 2)].map { $0.text }.joined(separator: " ")
+      let h = w.hear(mono44: Array(v[start..<end]), start: start, lang: doc.thai ? "th" : "en", prompt: prompt)
+      slow = max(slow, Date().timeIntervalSince(t0))
+      heardAll += h.count; runs += 1
+      al.feed(h, now: end)
+      if end >= v.count { break }
+      end = min(v.count, end + hop)
+    }
+    print(String(format: "RESULT lyrics: %d runs, slowest %.2fs, heard %d chars, %d anchors, reached char %d of %d",
+                 runs, slow, heardAll, al.anchors.count, al.cursor, doc.keys.count))
+    // ตำแหน่งต้องเดินหน้าเรื่อย ๆ ตามเวลา
+    var last = -1.0, back = 0
+    var t = 0
+    while t < v.count {
+      if let p = al.position(at: t, voiced: { max(0, $1 - $0) }) { if p < last - 0.5 { back += 1 }; last = p }
+      t += DSP.SR / 2
+    }
+    print("RESULT lyrics: position went backwards \(back) times")
+    if al.anchors.count < 5 || Double(al.cursor) < 0.6 * Double(doc.keys.count) || back > 0 { print("FAIL: lyrics alignment"); return 1 }
+    return 0
+  }
+}

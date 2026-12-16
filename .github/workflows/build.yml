@@ -1,0 +1,111 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  mac:
+    runs-on: macos-15
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache libraries
+        uses: actions/cache@v4
+        with:
+          path: vendor
+          key: vendor-${{ runner.os }}-${{ hashFiles('scripts/fetch_deps.sh') }}
+
+      - name: Cache AI model
+        uses: actions/cache@v4
+        with:
+          path: dist/htdemucs_vocals.onnx
+          key: model-${{ hashFiles('scripts/convert_model.py') }}
+
+      - name: Fetch libraries (ONNX Runtime, whisper.cpp)
+        run: scripts/fetch_deps.sh
+
+      - name: Convert AI model to fp32
+        run: |
+          mkdir -p dist
+          if [ ! -f dist/htdemucs_vocals.onnx ]; then
+            python3 -m venv /tmp/venv
+            /tmp/venv/bin/pip install -q onnx onnxruntime numpy
+            /tmp/venv/bin/python scripts/convert_model.py dist/htdemucs_vocals.onnx
+          fi
+          ls -la dist
+
+      - name: Build app
+        run: scripts/build_app.sh
+
+      - name: Make test audio
+        run: |
+          mkdir -p /tmp/t
+          say -v '?' | grep -iE "th_TH|en_US" | head -5 || true
+          say -o /tmp/t/en.aiff "Twinkle twinkle little star. How I wonder what you are. Up above the world so high. Like a diamond in the sky. Twinkle twinkle little star. How I wonder what you are."
+          afconvert -f WAVE -d LEF32@44100 /tmp/t/en.aiff /tmp/t/en.wav
+          if say -v Kanya -o /tmp/t/th.aiff "ช้างช้างช้าง น้องเคยเห็นช้างหรือเปล่า ช้างมันตัวโตไม่เบา จมูกยาวยาวเรียกว่างวง มีเขี้ยวใต้งวงเรียกว่างา มีหูมีตาหางยาว"; then
+            afconvert -f WAVE -d LEF32@44100 /tmp/t/th.aiff /tmp/t/th.wav
+          fi
+          ls -la /tmp/t
+
+      - name: Test AI separation (all modes, speed)
+        run: |
+          BIN="dist/WL Karaoke N.app/Contents/MacOS/WLKaraokeN"
+          mkdir -p /tmp/cml
+          "$BIN" --selftest-sep "dist/WL Karaoke N.app/Contents/Resources/htdemucs_vocals.onnx" /tmp/cml | tee /tmp/t/sep.txt
+
+      - name: Test vocal removal quality
+        run: |
+          BIN="dist/WL Karaoke N.app/Contents/MacOS/WLKaraokeN"
+          "$BIN" --selftest-quality "dist/WL Karaoke N.app/Contents/Resources/htdemucs_vocals.onnx" CPU /tmp/t/en.wav | tee /tmp/t/quality.txt
+
+      - name: Test live scheduling (real time, CPU)
+        run: |
+          BIN="dist/WL Karaoke N.app/Contents/MacOS/WLKaraokeN"
+          "$BIN" --selftest-live "dist/WL Karaoke N.app/Contents/Resources/htdemucs_vocals.onnx" CPU /tmp/t/en.wav 30 | tee /tmp/t/live.txt
+
+      - name: Test lyrics following (whisper tiny, English)
+        run: |
+          curl -fsSL -o /tmp/t/tiny.bin https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.bin
+          BIN="dist/WL Karaoke N.app/Contents/MacOS/WLKaraokeN"
+          "$BIN" --selftest-lyrics /tmp/t/tiny.bin 4 /tmp/t/en.wav tests/lyrics_en.txt | tee /tmp/t/lyrics_en.txt
+
+      - name: Test lyrics following (whisper large-v3-turbo, Thai)
+        continue-on-error: true
+        run: |
+          test -f /tmp/t/th.wav || { echo "no Thai voice on this machine"; exit 0; }
+          curl -fsSL -o /tmp/t/turbo.bin https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin
+          BIN="dist/WL Karaoke N.app/Contents/MacOS/WLKaraokeN"
+          "$BIN" --selftest-lyrics /tmp/t/turbo.bin 14 /tmp/t/th.wav tests/lyrics_th.txt | tee /tmp/t/lyrics_th.txt
+
+      - name: Upload app
+        uses: actions/upload-artifact@v4
+        with:
+          name: WL-Karaoke-N-mac
+          path: dist/WL-Karaoke-N-mac.zip
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results
+          path: /tmp/t/*.txt
+
+      - name: Publish download link (release "latest")
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          NOTES="รุ่นทดสอบ สร้างอัตโนมัติจาก commit ${GITHUB_SHA::7} ยังไม่ได้เซ็นชื่อกับ Apple วิธีเปิดดูใน README"
+          if gh release view latest >/dev/null 2>&1; then
+            gh release upload latest dist/WL-Karaoke-N-mac.zip --clobber
+            gh release edit latest --notes "$NOTES"
+          else
+            gh release create latest dist/WL-Karaoke-N-mac.zip --title "WL Karaoke N (Mac) รุ่นล่าสุด" --notes "$NOTES" --prerelease
+          fi
