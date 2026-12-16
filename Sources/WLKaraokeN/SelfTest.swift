@@ -4,6 +4,7 @@ import Foundation
 
 enum SelfTest {
   static func run(_ a: [String]) -> Int32 {
+    setlinebuf(stdout)
     do {
       switch a[1] {
       case "--selftest-sep": return try sep(model: a[2], cache: a[3])
@@ -129,8 +130,10 @@ enum SelfTest {
     pipe.start()
     let chunk = 441
     var buf = [Float](repeating: 0, count: 2 * chunk)
+    print("live: start, voice \(v.count) samples")
     let t0 = Date()
     var fed = 0
+    var nextLog = 5.0
     var maxLag = 0.0, lags: [Double] = []
     while fed < total {
       let due = Int(Date().timeIntervalSince(t0) * Double(DSP.SR))
@@ -146,8 +149,11 @@ enum SelfTest {
         let lag = Double(cap.end - pipe.out.end) / Double(DSP.SR)
         maxLag = max(maxLag, lag); lags.append(lag)
       }
+      let el = Date().timeIntervalSince(t0)
+      if el >= nextLog { nextLog += 5; print(String(format: "live: %.0fs fed, out.end %.1fs, windows %d", el, Double(pipe.out.end) / Double(DSP.SR), pipe.windows)) }
       Thread.sleep(forTimeInterval: 0.005)
     }
+    print("live: stopping")
     pipe.stopAndWait()
     let produced = Double(pipe.out.end) / Double(DSP.SR)
     print(String(format: "RESULT live %@: %d windows, output up to %.1fs of %.1fs, 2pass=%d, hop %.2fs, cost %.2fs, planned delay %.1fs, max output gap %.1fs, error=%@",

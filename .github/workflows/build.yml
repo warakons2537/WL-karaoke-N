@@ -12,6 +12,9 @@ jobs:
   mac:
     runs-on: macos-15
     timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash -eo pipefail {0}
     steps:
       - uses: actions/checkout@v4
 
