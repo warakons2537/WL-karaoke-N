@@ -15,14 +15,20 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Cache libraries
-        uses: actions/cache@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Restore libraries
+        id: vendor
+        uses: actions/cache/restore@v4
         with:
           path: vendor
           key: vendor-${{ runner.os }}-${{ hashFiles('scripts/fetch_deps.sh') }}
 
-      - name: Cache AI model
-        uses: actions/cache@v4
+      - name: Restore AI model
+        id: model
+        uses: actions/cache/restore@v4
         with:
           path: dist/htdemucs_vocals.onnx
           key: model-${{ hashFiles('scripts/convert_model.py') }}
@@ -30,15 +36,28 @@ jobs:
       - name: Fetch libraries (ONNX Runtime, whisper.cpp)
         run: scripts/fetch_deps.sh
 
+      - name: Save libraries
+        if: steps.vendor.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: vendor
+          key: vendor-${{ runner.os }}-${{ hashFiles('scripts/fetch_deps.sh') }}
+
       - name: Convert AI model to fp32
         run: |
           mkdir -p dist
           if [ ! -f dist/htdemucs_vocals.onnx ]; then
-            python3 -m venv /tmp/venv
-            /tmp/venv/bin/pip install -q onnx onnxruntime numpy
-            /tmp/venv/bin/python scripts/convert_model.py dist/htdemucs_vocals.onnx
+            python -m pip install -q onnx onnxruntime numpy
+            python scripts/convert_model.py dist/htdemucs_vocals.onnx
           fi
           ls -la dist
+
+      - name: Save AI model
+        if: steps.model.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: dist/htdemucs_vocals.onnx
+          key: model-${{ hashFiles('scripts/convert_model.py') }}
 
       - name: Build app
         run: scripts/build_app.sh
